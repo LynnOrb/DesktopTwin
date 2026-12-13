@@ -500,7 +500,9 @@ internal sealed partial class McpProtocolHandler
             if (screenshotTool
                 && autoTransport
                 && screenshotNative
-                && _hostController is not null)
+                && _hostController is not null
+                && ReadInteger(arguments["zoom"]) is not > 1
+                && !ReadBoolean(arguments["grid"]))
             {
                 return await ExecuteHostToolAsync(
                         id,
@@ -542,7 +544,9 @@ internal sealed partial class McpProtocolHandler
             if (_hostController is not null
                 && screenshotTool
                 && autoTransport
-                && screenshotNative)
+                && screenshotNative
+                && ReadInteger(arguments["zoom"]) is not > 1
+                && !ReadBoolean(arguments["grid"]))
             {
                 var fallback = await _hostController
                     .ExecuteAsync(toolName, arguments, cancellationToken)
