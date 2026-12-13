@@ -351,3 +351,39 @@ DesktopTwin 是**桌面输入隔离**，不是文件/网络沙箱。子会话仍
 
 - 原 `mcp-redesign-checklist.md` 的设计原则、路线图和验收标准已并入本文第 6 章；该文件保留为指向本文的入口。
 - 本文不包含安全方案（只读、白名单、审计），按计划后续单独设计。
+## 8. 外部 CUA 工具补充观察（2026-12-13）
+
+- `ok-oldking/ok-use`：<https://github.com/ok-oldking/ok-use>
+- Cua Driver 安装器：<https://cua.ai/driver/install.ps1>
+
+### 8.1 ok-use
+
+定位是 Windows computer use MCP，核心主张是“文本优先、后台操作、支持 UAC 窗口、单次批量”。它和 DesktopTwin 的边界不同（直接控制用户桌面，而我们是 RDP 子会话），但有几处值得借鉴。
+
+| 做法 | 我们现状 | 建议 |
+| --- | --- | --- |
+| `inspect_window` 方法顾问：先判断窗口类型（Win32/WPF/Chromium/sparse/game/elevated），再告诉 Agent 用 UIA 还是截图 | `observe` 返回窗口、UIA 和截图，但不给“该用哪种方法”的结论 | 在 `observe`/`window_list` 结果里增加 `appKind` 和 `recommended` 字段，不新增工具 |
+| 弹窗/对话框作为独立窗口：`find_elements` 同时读取窗口的 popups，模态对话框未处理时拒绝后台动作 | 目前只靠窗口列表；模态对话框容易被忽略，后台消息还可能绕过它 | `observe` 增加 `popups`；检测到模态对话框时拒绝该窗口的后台动作并提示 |
+| `controllable` 标记：`list_windows` 直接标出 UIPI 不可控窗口 | 我们只在动作失败时返回 `access_denied` | `window_list` 返回 `controllable`（按完整性级别判断），让客户端提前规避 |
+| `allow_focus_change` 策略：默认不改焦点；提供方意外抢焦点时恢复原窗口并报告违规 | 有 `ensureForeground`/`focusFirst`，但没有“抢焦点后恢复并报告”的语义 | `act` 记录焦点违规；默认保持不改焦点，只有显式允许才切换 |
+| 每类应用的操作指南 | 文档按工具分组，没有按应用类型给路径 | 在工具描述或随附 skill 中给出 Win32/Chromium/game 的推荐路径 |
+| 持久浏览器会话 + CLI | 已有 `browser_launch/list/close`、`browsers.json`、端口/profile 管理 | 保持；不引入 Playwright 依赖，也不接管客户端 CDP |
+| `batch` + 末尾截图 | 已有 `act` steps + `screenshotAfter` | 已对齐 |
+
+不建议借鉴：内置 Playwright、自动批准所有动作、安装时替换客户端自带的 computer use。DesktopTwin 的目标是子会话隔离，不是接管用户桌面。
+
+### 8.2 Cua Driver 安装器
+
+| 做法 | 价值 | 建议 |
+| --- | --- | --- |
+| 版本目录 + 目录 junction：`releases/<version>` 不可变，`current` junction 原子重定向，升级/回滚只改 junction | 避免覆盖正在运行的 Agent；升级失败可直接回滚 | `SessionAgent` 部署改为 `Agent\releases\<version>` + `Agent\current` junction，保留最近 N 个版本 |
+| 安装锁文件（`FileShare.None`） | 防止并发安装互相覆盖 | 部署/替换 Agent 时加锁；替换仍保留现有的精确身份校验 |
+| 校验和 / Sigstore / Authenticode | 面向公网下载 | 我们是本地构建，不适用 |
+| 登录时 `RunLevel=Highest` 计划任务 | 已有临时计划任务执行终端/提权启动 | 已对齐 |
+| 安装脚本的 PowerShell 5.1 兼容处理（模块路径、编码） | 我们刚遇到无 BOM 脚本被按 ANSI 解析 | 脚本统一 UTF-8 BOM；不依赖 PowerShell 7 模块 |
+
+### 8.3 优先级
+
+- **P1**：弹窗/模态对话框处理、`controllable` 标记、`appKind`/`recommended`、Agent 版本目录 + junction 原子升级。
+- **P2**：焦点违规恢复与报告、按应用类型的操作指南、部署锁文件。
+- 与现有设计冲突或不适用的：Playwright 内置、自动批准、公网签名校验。
