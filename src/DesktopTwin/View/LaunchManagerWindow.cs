@@ -283,6 +283,14 @@ internal sealed class LaunchManagerWindow : FluentWindow
             };
             argumentsBox.TextChanged += (_, _) => item.EditArguments = argumentsBox.Text;
 
+            var directoryBox = new Wpf.Ui.Controls.TextBox
+            {
+                Text = item.EditWorkingDirectory,
+                PlaceholderText = Locale.Get("LaunchManager.WorkingDirectory"),
+                Margin = new Thickness(0, 6, 0, 0)
+            };
+            directoryBox.TextChanged += (_, _) => item.EditWorkingDirectory = directoryBox.Text;
+
             var error = new TextBlock
             {
                 Foreground = new SolidColorBrush(Color.FromRgb(0xFF, 0x6B, 0x6B)),
@@ -338,6 +346,7 @@ internal sealed class LaunchManagerWindow : FluentWindow
 
             row.Children.Add(pathBox);
             row.Children.Add(argumentsBox);
+            row.Children.Add(directoryBox);
             row.Children.Add(error);
             row.Children.Add(actions);
         }

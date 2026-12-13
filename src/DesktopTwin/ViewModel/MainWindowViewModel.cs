@@ -643,20 +643,31 @@ public partial class MainWindowViewModel : ObservableObject
         if (ElevatedLaunchConsent.IsValid(
                 item.Model.ElevatedLaunchConsent,
                 item.Path,
-                item.Arguments))
+                item.Arguments,
+                item.WorkingDirectory))
         {
             return true;
         }
 
         var confirmedPath = item.Path;
         var confirmedArguments = item.Arguments;
+        var confirmedDirectory = item.WorkingDirectory;
+        var details = string.Empty;
+        if (!string.IsNullOrWhiteSpace(confirmedArguments))
+        {
+            details += Locale.Format("Startup.ElevatedConfirm.Arguments", confirmedArguments);
+        }
+        if (!string.IsNullOrWhiteSpace(confirmedDirectory))
+        {
+            details += Locale.Format(
+                "Startup.ElevatedConfirm.WorkingDirectory",
+                confirmedDirectory);
+        }
         var confirmed = await Dialogs.ConfirmAsync(
             Locale.Format(
                 "Startup.ElevatedConfirm.Message",
                 confirmedPath,
-                string.IsNullOrWhiteSpace(confirmedArguments)
-                    ? string.Empty
-                    : Locale.Format("Startup.ElevatedConfirm.Arguments", confirmedArguments)),
+                details),
             Locale.Get("Startup.ElevatedConfirm.Title"));
 
         if (!confirmed)
@@ -665,16 +676,18 @@ public partial class MainWindowViewModel : ObservableObject
         }
 
         // 确认框是非模态的：确认期间条目可能被修改。授权必须绑定用户
-        // 实际确认的那份路径/参数，变化后要求重新确认。
+        // 实际确认的那份路径/参数/工作目录，变化后要求重新确认。
         if (!string.Equals(item.Path, confirmedPath, StringComparison.Ordinal)
-            || !string.Equals(item.Arguments, confirmedArguments, StringComparison.Ordinal))
+            || !string.Equals(item.Arguments, confirmedArguments, StringComparison.Ordinal)
+            || !string.Equals(item.WorkingDirectory, confirmedDirectory, StringComparison.Ordinal))
         {
             return false;
         }
 
         item.Model.ElevatedLaunchConsent = ElevatedLaunchConsent.Issue(
             confirmedPath,
-            confirmedArguments);
+            confirmedArguments,
+            confirmedDirectory);
         OnLaunchTargetsChanged();
         AppLog.Info($"已授权「自动以管理员权限启动」：{confirmedPath}");
         return true;
@@ -1069,18 +1082,30 @@ public partial class MainWindowViewModel : ObservableObject
             {
                 Path = item.Path,
                 Arguments = item.Arguments,
+                WorkingDirectory = item.WorkingDirectory,
                 RunAsAdministrator = true,
                 LaunchOnConnect = item.LaunchOnConnect,
                 ElevatedLaunchConsent = item.Model.ElevatedLaunchConsent
             };
 
+            var details = string.Empty;
+            if (!string.IsNullOrWhiteSpace(confirmedTarget.Arguments))
+            {
+                details += Locale.Format(
+                    "Startup.ElevatedConfirm.Arguments",
+                    confirmedTarget.Arguments);
+            }
+            if (!string.IsNullOrWhiteSpace(confirmedTarget.WorkingDirectory))
+            {
+                details += Locale.Format(
+                    "Startup.ElevatedConfirm.WorkingDirectory",
+                    confirmedTarget.WorkingDirectory);
+            }
             var confirmed = await Dialogs.ConfirmAsync(
                 Locale.Format(
                     "Startup.ElevatedLaunch.Message",
                     confirmedTarget.Path,
-                    string.IsNullOrWhiteSpace(confirmedTarget.Arguments)
-                        ? string.Empty
-                        : Locale.Format("Startup.ElevatedConfirm.Arguments", confirmedTarget.Arguments)),
+                    details),
                 Locale.Get("Startup.ElevatedLaunch.Title"));
             if (!confirmed)
             {

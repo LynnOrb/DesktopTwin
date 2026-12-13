@@ -8,6 +8,7 @@ using System.Security.Principal;
 using System.Threading;
 using System.Threading.Tasks;
 using DesktopTwin.Interop;
+using DesktopTwin.Localization;
 using Microsoft.Win32;
 
 namespace DesktopTwin.Services;
@@ -361,7 +362,7 @@ public static class ChildSessionProcessLauncher
         return result;
     }
 
-    private static string ValidateWorkingDirectory(string workingDirectory)
+    internal static string ValidateWorkingDirectory(string workingDirectory)
     {
         var fullPath = Path.GetFullPath(workingDirectory);
         if (!Path.IsPathFullyQualified(fullPath)
@@ -369,7 +370,7 @@ public static class ChildSessionProcessLauncher
             || !Directory.Exists(fullPath))
         {
             throw new ArgumentException(
-                "工作目录必须是存在的本地绝对路径。",
+                Locale.Get("LaunchManager.InvalidWorkingDirectory"),
                 nameof(workingDirectory));
         }
 
