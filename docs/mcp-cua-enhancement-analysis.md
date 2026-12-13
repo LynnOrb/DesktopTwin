@@ -402,6 +402,11 @@ DesktopTwin 是**桌面输入隔离**，不是文件/网络沙箱。子会话仍
 | `docs/action-support.md` | 按应用/框架记录“后台可投递 / 精确拒绝”矩阵，并要求 fixture 证据（焦点、z-order、光标、输入泄漏） | 我们的兼容性表可以升级为“预期结果 + 错误码”，测试也按这个矩阵跑 |
 | `docs/mcp-protocol-and-skills.md` + skill | 随安装提供 agent skill：按应用类型给操作路径、批量建议、验证后行动 | 我们没有随 MCP 提供的 skill；可以补一个简短的 `mcp-usage` skill/prompt |
 | `rust/fuzz` | 对 MCP 请求、工具参数、typed input 做 fuzz，覆盖伪造 session、冲突 target、空 hotkey 等 | 我们已有参数校验单测，可以补一组负向/模糊用例 |
+| 权限模式（README） | `standard`（默认、无提示）/ `bounded`（只允许 manifest 内的工具和资源）/ `unrestricted`（需要显式绕过）；模式在进程启动时固定 | 后续做只读/白名单时，可以用“模式 + 能力清单”而不是零散开关 |
+| `--text-only` | 服务端统一给所有 `include_screenshot` 传 `false`，并把残留图片替换成文字说明；`snapshot_id`/`element_token` 不变 | 我们只有单次 `includeImage`；可以增加服务级 text-only 开关，方便纯文本模型 |
+| stdio 代理重连 | 守护进程重启时保持 MCP 连接，下一次调用再重连；**不重放中断的调用**；重启后要求刷新 snapshot/element token | 我们的 HTTP 请求是无状态的，但“不重放中断调用、重启后刷新引用”的语义值得写进文档 |
+| Skill 源与发布 | `rust/Skills/cua-driver` 是唯一 skill 源，按平台拆分文档，发布到 ClawHub | 可以做一个随 MCP 提供的 usage skill，减少客户端自己摸索 |
+| Computer History | 默认关闭、本地加密、只存严格元数据白名单；不存截图、输入文本、剪贴板、窗口标题、URL；读取需要权限 | 后续审计日志可以照这个边界做：只存元数据、默认关闭、权限门控 |
 | 超时/取消语义 | 超时或取消后不再发送后续输入、释放已按下的按钮、恢复焦点；下一次输入等待 worker 停止，超时返回 `input_busy` | 我们的取消主要停在请求层；建议增加“输入排空”保护 |
 
 结论：cua-driver 最值得借鉴的是**“后台投递能力检测 + 结构化拒绝 + 动作结果契约”**，其次是 `capture_id` 式帧绑定和窗口目标歧义处理。这些都能直接落到我们现有的 `act`、`delivery`、`frameId` 和错误码上。
@@ -409,5 +414,5 @@ DesktopTwin 是**桌面输入隔离**，不是文件/网络沙箱。子会话仍
 ### 8.4 优先级
 
 - **P1**：弹窗/模态对话框处理、`controllable` 标记、`appKind`/`recommended`、Agent 版本目录 + junction 原子升级、后台投递静默丢弃检测与结构化拒绝、`capture_id` 式帧/会话绑定、`effect` 语义升级（`suspected_noop`/`refused` + `next_call`）、窗口目标歧义拒绝。
-- **P2**：焦点违规恢复与报告、按应用类型的操作指南/usage skill、部署锁文件、部署后自检、可选自动写客户端配置、Agent 兼容性黑名单、按事件复核帧、输入排空保护、负向/模糊测试、`action-support` 式兼容性矩阵。
+- **P2**：焦点违规恢复与报告、按应用类型的操作指南/usage skill、部署锁文件、部署后自检、可选自动写客户端配置、Agent 兼容性黑名单、按事件复核帧、输入排空保护、负向/模糊测试、`action-support` 式兼容性矩阵、权限模式 + 能力清单、服务级 text-only 开关、元数据型审计日志。
 - 与现有设计冲突或不适用的：Playwright 内置、自动批准、公网签名校验、空闲退出。
