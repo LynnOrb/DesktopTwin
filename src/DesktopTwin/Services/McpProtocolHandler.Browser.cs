@@ -1097,19 +1097,38 @@ internal sealed partial class McpProtocolHandler
             return value;
         }
 
-        var escaped = value.Replace("\"", "\\\"");
-        // 结尾的每个反斜杠都会转义闭合引号；成对补足，避免改变后续参数边界。
-        var trailingBackslashes = 0;
-        for (var index = escaped.Length - 1;
-             index >= 0 && escaped[index] == '\\';
-             index--)
+        var escaped = new System.Text.StringBuilder();
+        var backslashes = 0;
+        foreach (var character in value)
         {
-            trailingBackslashes++;
+            if (character == '\\')
+            {
+                backslashes++;
+                continue;
+            }
+
+            if (character == '"')
+            {
+                // 引号前的反斜杠必须成对，再额外一个转义引号。
+                escaped.Append('\\', backslashes * 2 + 1);
+                escaped.Append('"');
+                backslashes = 0;
+                continue;
+            }
+
+            if (backslashes > 0)
+            {
+                escaped.Append('\\', backslashes);
+                backslashes = 0;
+            }
+
+            escaped.Append(character);
         }
 
-        if (trailingBackslashes > 0)
+        if (backslashes > 0)
         {
-            escaped += new string('\\', trailingBackslashes);
+            // 结尾反斜杠会转义闭合引号，成对补足。
+            escaped.Append('\\', backslashes * 2);
         }
 
         return "\"" + escaped + "\"";

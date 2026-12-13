@@ -77,12 +77,14 @@ try {
 
     $status = CallTool 'desktop_status' @{}
     Assert-NotError $status 'desktop_status'
+    $sessionExistedBefore = [bool](Payload $status).session.sessionExists
     if (-not (Payload $status).session.connected) {
         $reconnect = CallTool 'desktop_session_reconnect' @{} 120
         if ($reconnect.result.isError) {
             $start = CallTool 'desktop_session_start' @{} 180
             Assert-NotError $start 'desktop_session_start'
-            $startedSession = $true
+            # 只有本次真正新建的会话才在收尾时注销，避免关掉别人已在用的会话。
+            $startedSession = -not $sessionExistedBefore
         }
         $status = CallTool 'desktop_status' @{}
         Assert-NotError $status 'desktop_status'
@@ -144,7 +146,7 @@ try {
         }
         Write-Host "edit element=$($edit.elementId) screenshot=$($observePayload.screenshot.width)x$($observePayload.screenshot.height)"
 
-        $marker = 'smoke-' + (Get-Date -Format 'HHmmss')
+        $marker = 'smoke-中文-' + (Get-Date -Format 'HHmmss')
         $act = CallTool 'desktop_act' @{
             windowId = $windowId
             snapshotId = $observePayload.snapshotId
