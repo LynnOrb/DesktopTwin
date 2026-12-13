@@ -373,6 +373,21 @@ public sealed class WindowPosition
     public int Top { get; set; }
 
     /// <summary>
+    /// 窗口宽度（设备无关像素）。旧设置没有这一项时为 null。
+    /// </summary>
+    public double? Width { get; set; }
+
+    /// <summary>
+    /// 窗口高度（设备无关像素）。旧设置没有这一项时为 null。
+    /// </summary>
+    public double? Height { get; set; }
+
+    /// <summary>
+    /// 所在显示器设备名（如 <c>\\.\DISPLAY1</c>）。显示器布局变化后用于回退。
+    /// </summary>
+    public string? Monitor { get; set; }
+
+    /// <summary>
     /// 判断两个位置是否相同。
     /// </summary>
     public bool Matches(WindowPosition? other)
