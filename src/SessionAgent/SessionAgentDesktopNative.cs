@@ -31,6 +31,7 @@ namespace DesktopTwinSessionAgent
         public const int SmCyVirtualScreen = 79;
         public const int SwRestore = 9;
         public const int SwMaximize = 3;
+        public const uint GaRoot = 2;
         public const uint SwpNoSize = 0x0001;
         public const uint SwpNoZOrder = 0x0004;
         public const uint SwpNoActivate = 0x0010;
@@ -141,6 +142,9 @@ namespace DesktopTwinSessionAgent
 
         [DllImport("user32.dll")]
         public static extern IntPtr GetAncestor(IntPtr window, uint flags);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr WindowFromPoint(Point point);
 
         [DllImport("user32.dll")]
         public static extern bool GetWindowRect(IntPtr window, out Rect rect);

@@ -1365,6 +1365,15 @@ namespace DesktopTwinSessionAgent
                 MoveMouse(point.X, point.Y);
             }
 
+            // 窗口相对点击必须确认该像素仍属于目标窗口；非激活的置顶窗口
+            // 可能盖住它，点击会落到覆盖层。
+            if (windowId > 0 && !PointBelongsToWindow(windowId, point.X, point.Y))
+            {
+                throw new AgentOperationException(
+                    "click_obscured",
+                    "目标坐标被其他窗口遮挡，点击未发送；请先聚焦目标窗口或改用后台点击。");
+            }
+
             for (var i = 0; i < clicks; i++)
             {
                 SendMousePress(flags.Down, flags.Up, holdMs);
@@ -1384,6 +1393,36 @@ namespace DesktopTwinSessionAgent
             };
             AddPointDetails(result, windowId, point);
             return result;
+        }
+
+        private static bool PointBelongsToWindow(long windowId, int screenX, int screenY)
+        {
+            if (windowId <= 0)
+            {
+                return true;
+            }
+
+            var target = new IntPtr(windowId);
+            var hit = DesktopNative.WindowFromPoint(
+                new DesktopNative.Point { X = screenX, Y = screenY });
+            if (hit == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            var targetRoot = DesktopNative.GetAncestor(target, DesktopNative.GaRoot);
+            var hitRoot = DesktopNative.GetAncestor(hit, DesktopNative.GaRoot);
+            if (targetRoot == IntPtr.Zero)
+            {
+                targetRoot = target;
+            }
+
+            if (hitRoot == IntPtr.Zero)
+            {
+                hitRoot = hit;
+            }
+
+            return hitRoot == targetRoot || hit == target || hitRoot == target;
         }
 
         public static object MouseDrag(Dictionary<string, object> args)
