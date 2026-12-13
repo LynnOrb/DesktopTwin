@@ -576,6 +576,8 @@ internal sealed partial class McpProtocolHandler
             && autoTransport
             && screenshotNative
             && _hostController is not null
+            && ReadInteger(arguments["zoom"]) is not > 1
+            && !ReadBoolean(arguments["grid"])
             && IsLikelyBlankScreenshot(agentResult.Result))
         {
             var fallback = await _hostController

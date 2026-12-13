@@ -454,7 +454,7 @@ internal sealed partial class McpProtocolHandler
                         cancellationToken)
                     .ConfigureAwait(false);
                 if (version is not null
-                    && !string.IsNullOrWhiteSpace(version.Value.WebSocketDebuggerUrl))
+                    && IsUsableWebSocketUri(version.Value.WebSocketDebuggerUrl))
                 {
                     if (instance.State != "running"
                         || !string.Equals(
@@ -735,7 +735,7 @@ internal sealed partial class McpProtocolHandler
                         cancellationToken)
                     .ConfigureAwait(false);
                 if (version is not null
-                    && !string.IsNullOrWhiteSpace(version.Value.WebSocketDebuggerUrl))
+                    && IsUsableWebSocketUri(version.Value.WebSocketDebuggerUrl))
                 {
                     return (port.Value, version.Value.Version, version.Value.WebSocketDebuggerUrl);
                 }
@@ -753,6 +753,19 @@ internal sealed partial class McpProtocolHandler
         return null;
     }
 
+    internal static bool IsUsableWebSocketUri(string? value)
+    {
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+
+        return (string.Equals(uri.Scheme, "ws", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(uri.Scheme, "wss", StringComparison.OrdinalIgnoreCase))
+               && (string.Equals(uri.Host, "127.0.0.1", StringComparison.Ordinal)
+                   || string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase)
+                   || string.Equals(uri.Host, "::1", StringComparison.Ordinal));
+    }
     internal static int? TryReadDevToolsPort(string profileDir)
     {
         try

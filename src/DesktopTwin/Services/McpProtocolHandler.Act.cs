@@ -481,7 +481,7 @@ internal sealed partial class McpProtocolHandler
                 beforeText = await TryReadElementTextAsync(
                         pipeName,
                         targetElementId,
-                        100000,
+                        200000,
                         cancellationToken)
                     .ConfigureAwait(false);
             }
@@ -492,7 +492,7 @@ internal sealed partial class McpProtocolHandler
                 beforeText = await TryReadElementTextAsync(
                         pipeName,
                         focusedElementId,
-                        100000,
+                        200000,
                         cancellationToken)
                     .ConfigureAwait(false);
             }
@@ -816,7 +816,7 @@ internal sealed partial class McpProtocolHandler
             foreach (var key in new[]
                      {
                          "left", "top", "width", "height", "format", "quality",
-                         "maxWidth", "maxHeight", "maxBytes", "includeCursor", "zoom", "grid", "transport", "scale"
+                         "maxWidth", "maxHeight", "maxBytes", "includeCursor", "zoom", "grid"
                      })
             {
                 CopyIfPresent(arguments, screenshotArguments, key);

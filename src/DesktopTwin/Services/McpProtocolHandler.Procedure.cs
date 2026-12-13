@@ -692,7 +692,8 @@ internal sealed partial class McpProtocolHandler
                 var actArguments = new JsonObject
                 {
                     ["steps"] = new JsonArray { actStep },
-                    ["verify"] = "auto"
+                    ["verify"] = "auto",
+                    ["ensureVisible"] = ensureVisible
                 };
                 if (windowId is { } resolvedWindow)
                 {

@@ -265,7 +265,7 @@ internal sealed partial class McpProtocolHandler
             var afterText = await TryReadElementTextAsync(
                     pipeName,
                     elementId,
-                    100000,
+                    200000,
                     cancellationToken)
                 .ConfigureAwait(false);
             // 前台输入要求观察到变化；没有输入前基线时无法证明本次输入生效。
@@ -375,32 +375,58 @@ internal sealed partial class McpProtocolHandler
         var stableSamples = 0;
         while (Environment.TickCount64 < deadline)
         {
-            var read = await TryReadActFocusAsync(pipeName, cancellationToken)
-                .ConfigureAwait(false);
-            var signature = read.State is null
-                ? "none"
-                : $"{read.State.ForegroundWindowId}|{read.State.ElementId}|{read.State.Name}|{read.State.Value}";
-            if (string.Equals(signature, lastSignature, StringComparison.Ordinal))
-            {
-                stableSamples++;
-                if (stableSamples >= 1)
-                {
-                    return;
-                }
-            }
-            else
-            {
-                stableSamples = 0;
-                lastSignature = signature;
-            }
-
             var remaining = deadline - Environment.TickCount64;
             if (remaining <= 0)
             {
                 break;
             }
 
-            await Task.Delay((int)Math.Min(100, remaining), cancellationToken)
+            ActFocusRead read;
+            try
+            {
+                using var readCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                readCts.CancelAfter((int)Math.Min(remaining, int.MaxValue));
+                read = await TryReadActFocusAsync(pipeName, readCts.Token)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // settle 预算耗尽，按稳定等待结束处理。
+                break;
+            }
+
+            if (read.State is null)
+            {
+                // 读取失败不能算作稳定样本。
+                stableSamples = 0;
+                lastSignature = null;
+            }
+            else
+            {
+                var signature =
+                    $"{read.State.ForegroundWindowId}|{read.State.ElementId}|{read.State.Name}|{read.State.Value}";
+                if (string.Equals(signature, lastSignature, StringComparison.Ordinal))
+                {
+                    stableSamples++;
+                    if (stableSamples >= 1)
+                    {
+                        return;
+                    }
+                }
+                else
+                {
+                    stableSamples = 0;
+                    lastSignature = signature;
+                }
+            }
+
+            var delay = deadline - Environment.TickCount64;
+            if (delay <= 0)
+            {
+                break;
+            }
+
+            await Task.Delay((int)Math.Min(100, delay), cancellationToken)
                 .ConfigureAwait(false);
         }
     }

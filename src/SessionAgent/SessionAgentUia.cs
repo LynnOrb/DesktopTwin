@@ -661,6 +661,13 @@ namespace DesktopTwinSessionAgent
 
                         throw PatternNotSupported("ExpandCollapsePattern");
                     case "focus":
+                        if (background)
+                        {
+                            throw new AgentOperationException(
+                                "background_not_supported",
+                                "focus 需要前台激活，不支持 background。");
+                        }
+
                         element.SetFocus();
                         break;
                     case "click":

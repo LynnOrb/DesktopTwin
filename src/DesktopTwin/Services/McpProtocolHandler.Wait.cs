@@ -188,7 +188,7 @@ internal sealed partial class McpProtocolHandler
                                 ? await TryReadElementTextAsync(
                                         pipeName,
                                         elementId.Value,
-                                        100000,
+                                        200000,
                                         waitToken)
                                     .ConfigureAwait(false)
                                 : null;
