@@ -2,6 +2,7 @@ using System;
 using System.Globalization;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace DesktopTwin.Services;
 
@@ -12,6 +13,17 @@ namespace DesktopTwin.Services;
 public static class AppLog
 {
     private const int RetainedDays = 14;
+    private const int MaxLogBytes = 4 * 1024 * 1024;
+    private const int MaxLogLineChars = 16 * 1024;
+    private static string? _lastLogDay;
+    private static readonly Regex Secret = new(
+        """
+        (?ix)
+          (bearer\s+)[\w.+/=_-]+
+        | ((?:password|passwd|pwd|secret|token|api[-_]?key)\s*["']?\s*(?:=|:)\s*)(?:"[^"]*"|'[^']*'|[^\s,;}&]+)
+        | (authorization\s*["']?\s*(?:=|:)\s*)[^\r\n]+
+        """,
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly object SyncRoot = new();
     private static string? _logDirectory;
 
@@ -56,7 +68,11 @@ public static class AppLog
             line.AppendLine().Append(exception);
         }
 
-        var text = line.ToString();
+        var text = Redact(line.ToString());
+        if (text.Length > MaxLogLineChars)
+        {
+            text = text[..MaxLogLineChars];
+        }
         System.Diagnostics.Debug.WriteLine(text);
 
         try
@@ -64,9 +80,19 @@ public static class AppLog
             lock (SyncRoot)
             {
                 var directory = LogDirectory;
-                var file = Path.Combine(
-                    directory,
-                    $"desktop-twin-{DateTime.Now:yyyyMMdd}.log");
+                var day = DateTime.Now.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+                if (day != _lastLogDay)
+                {
+                    CleanupOldFiles(directory);
+                    _lastLogDay = day;
+                }
+
+                var file = Path.Combine(directory, $"desktop-twin-{day}.log");
+                if (new FileInfo(file) is { Exists: true, Length: >= MaxLogBytes })
+                {
+                    File.Move(file, Path.ChangeExtension(file, "previous.log"), overwrite: true);
+                }
+
                 File.AppendAllText(file, text + Environment.NewLine, Encoding.UTF8);
             }
         }
@@ -76,6 +102,13 @@ public static class AppLog
             // 日志写不进去不应影响功能，直接放弃这一条。
         }
     }
+
+    /// <summary>
+    /// 对日志文本做最小化脱敏。只覆盖常见的凭据写法，
+    /// 不能替代调用方避免把敏感信息拼进日志。
+    /// </summary>
+    internal static string Redact(string text) =>
+        Secret.Replace(text, "$1$2$3[redacted]");
 
     private static string EnsureDirectory()
     {
