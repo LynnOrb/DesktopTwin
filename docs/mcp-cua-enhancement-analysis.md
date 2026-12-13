@@ -388,8 +388,26 @@ DesktopTwin 是**桌面输入隔离**，不是文件/网络沙箱。子会话仍
 
 结论：cua.ai 的可借鉴点主要在**部署与升级工程**，不在 MCP 工具语义。最值得做的是 Agent 的版本目录 + junction 原子升级/回滚，其次是安装锁和部署后自检；自动写客户端配置属于体验优化，需要显式确认。
 
-### 8.3 优先级
+### 8.3 cua-driver 源码分析
 
-- **P1**：弹窗/模态对话框处理、`controllable` 标记、`appKind`/`recommended`、Agent 版本目录 + junction 原子升级。
-- **P2**：焦点违规恢复与报告、按应用类型的操作指南、部署锁文件、部署后自检、可选自动写客户端配置、Agent 兼容性黑名单。
+仓库：`trycua/cua` 的 `libs/cua-driver`（Rust）。和安装脚本相比，源码里有更多可直接借鉴的协议和运行时设计。
+
+| 模块/文档 | 做法 | 对我们的启发 |
+| --- | --- | --- |
+| `platform-windows/src/input/delivery.rs` | 按“窗口类 + 事件类型”维护一张**后台投递静默丢弃矩阵**：Chromium/Electron、WPF、Tk、GTK、VCL 等对 PostMessage 的点击/按键/滚轮会返回成功但实际丢弃。命中时返回结构化 `background_unavailable` / `background_occluded` / `background_uipi_blocked`，而不是假装成功 | 我们的 `delivery=background` 目前主要靠回读和 `warning`；应增加同类检测，在派发前返回明确错误，避免“成功但没生效” |
+| 同上 | `delivery_mode` 只有 `background`（默认）和 `foreground`，删除了会静默抢焦点的 `auto` 回退；`foreground` 结束后恢复原前台 | 我们的 `auto` 可能在用户不知情时抢焦点；建议收紧为“后台优先，失败时明确报错，前台需显式选择” |
+| `docs/action-result-contract.md` | `effect` 细分为 `confirmed/partial/unverifiable/suspected_noop/refused`，并带 `route`、`delivery.mode`、`evidence[]`、`hint`、`next_call`、`escalation`；只有 `confirmed` 才允许成功标记；`verify_state` 独立于动作结果 | 我们的 `effect` 只有 `verified/unverified/dispatched/unknown/failed`；建议补充 `suspected_noop`/`refused`，并增加 `next_call` 和升级建议 |
+| 同上 | 窗口目标解析：只给 PID 时，仅当该进程只有一个可用顶层窗口才自动绑定；多个窗口返回 `ambiguous_window_target` 和候选列表 | 我们默认回退到前台窗口，容易操作错窗口；建议多窗口时拒绝并给候选 |
+| `platform-windows/src/capture_admission.rs` | `capture_id` 绑定会话、目标窗口、编码尺寸和原生尺寸；派发前重新校验，失败返回 `capture_target_mismatch`/`capture_frame_mismatch`/`capture_coordinate_invalid`/`capture_generation_mismatch`/`capture_not_found` | 我们的 `frameId` 已有窗口/几何校验；建议补充会话/代次绑定和更细的错误码，并在每个事件前复核 |
+| `docs/action-support.md` | 按应用/框架记录“后台可投递 / 精确拒绝”矩阵，并要求 fixture 证据（焦点、z-order、光标、输入泄漏） | 我们的兼容性表可以升级为“预期结果 + 错误码”，测试也按这个矩阵跑 |
+| `docs/mcp-protocol-and-skills.md` + skill | 随安装提供 agent skill：按应用类型给操作路径、批量建议、验证后行动 | 我们没有随 MCP 提供的 skill；可以补一个简短的 `mcp-usage` skill/prompt |
+| `rust/fuzz` | 对 MCP 请求、工具参数、typed input 做 fuzz，覆盖伪造 session、冲突 target、空 hotkey 等 | 我们已有参数校验单测，可以补一组负向/模糊用例 |
+| 超时/取消语义 | 超时或取消后不再发送后续输入、释放已按下的按钮、恢复焦点；下一次输入等待 worker 停止，超时返回 `input_busy` | 我们的取消主要停在请求层；建议增加“输入排空”保护 |
+
+结论：cua-driver 最值得借鉴的是**“后台投递能力检测 + 结构化拒绝 + 动作结果契约”**，其次是 `capture_id` 式帧绑定和窗口目标歧义处理。这些都能直接落到我们现有的 `act`、`delivery`、`frameId` 和错误码上。
+
+### 8.4 优先级
+
+- **P1**：弹窗/模态对话框处理、`controllable` 标记、`appKind`/`recommended`、Agent 版本目录 + junction 原子升级、后台投递静默丢弃检测与结构化拒绝、`capture_id` 式帧/会话绑定、`effect` 语义升级（`suspected_noop`/`refused` + `next_call`）、窗口目标歧义拒绝。
+- **P2**：焦点违规恢复与报告、按应用类型的操作指南/usage skill、部署锁文件、部署后自检、可选自动写客户端配置、Agent 兼容性黑名单、按事件复核帧、输入排空保护、负向/模糊测试、`action-support` 式兼容性矩阵。
 - 与现有设计冲突或不适用的：Playwright 内置、自动批准、公网签名校验、空闲退出。
