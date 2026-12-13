@@ -376,14 +376,20 @@ DesktopTwin 是**桌面输入隔离**，不是文件/网络沙箱。子会话仍
 
 | 做法 | 价值 | 建议 |
 | --- | --- | --- |
-| 版本目录 + 目录 junction：`releases/<version>` 不可变，`current` junction 原子重定向，升级/回滚只改 junction | 避免覆盖正在运行的 Agent；升级失败可直接回滚 | `SessionAgent` 部署改为 `Agent\releases\<version>` + `Agent\current` junction，保留最近 N 个版本 |
-| 安装锁文件（`FileShare.None`） | 防止并发安装互相覆盖 | 部署/替换 Agent 时加锁；替换仍保留现有的精确身份校验 |
+| 版本目录 + 目录 junction：`releases/<version>` 不可变，`current` junction 原子重定向，升级/回滚只改 junction | 避免覆盖正在运行的 Agent；升级失败可直接回滚 | `SessionAgent` 部署改为 `Agent\releases\<version>` + `Agent\current` junction，保留最近 N 个版本（P1） |
+| 安装锁文件（`FileShare.None`） | 防止并发安装互相覆盖 | 部署/替换 Agent 时加锁；替换仍保留现有的精确身份校验（P2） |
+| 安装后 `connect` + `test` 自检 | 安装/升级后立即验证，而不是等第一次工具调用失败 | `deploy-agent.ps1` 增加 `-Verify`：重启后调用 `desktop_status`/`desktop_doctor`，再做一次 UIA 或截图（P2） |
+| 自动写入 Claude Code / Codex / Cursor 配置（`connect`） | 减少手工粘贴 | 可选功能：用户明确确认后写入常见客户端配置；默认仍只提供“复制配置”（P2） |
+| 登录时 `Interactive` + `RunLevel=Highest` 计划任务 | 保证 GUI 工具在交互会话中运行 | 已有临时计划任务执行终端/提权启动；Agent 自启仍跟随应用，暂不需要常驻任务 |
+| 空闲退出、桥按需拉起 | 降低常驻占用 | 不适用：DesktopTwin 的 MCP 生命周期跟随应用和子会话 |
+| 更新通道（补丁自动、特性询问）、撤回版本、内置版本号 | 升级可控、可回退 | 本地构建不适用；可借鉴“撤回版本”思路，维护 Agent 兼容性黑名单（P2） |
 | 校验和 / Sigstore / Authenticode | 面向公网下载 | 我们是本地构建，不适用 |
-| 登录时 `RunLevel=Highest` 计划任务 | 已有临时计划任务执行终端/提权启动 | 已对齐 |
 | 安装脚本的 PowerShell 5.1 兼容处理（模块路径、编码） | 我们刚遇到无 BOM 脚本被按 ANSI 解析 | 脚本统一 UTF-8 BOM；不依赖 PowerShell 7 模块 |
+
+结论：cua.ai 的可借鉴点主要在**部署与升级工程**，不在 MCP 工具语义。最值得做的是 Agent 的版本目录 + junction 原子升级/回滚，其次是安装锁和部署后自检；自动写客户端配置属于体验优化，需要显式确认。
 
 ### 8.3 优先级
 
 - **P1**：弹窗/模态对话框处理、`controllable` 标记、`appKind`/`recommended`、Agent 版本目录 + junction 原子升级。
-- **P2**：焦点违规恢复与报告、按应用类型的操作指南、部署锁文件。
-- 与现有设计冲突或不适用的：Playwright 内置、自动批准、公网签名校验。
+- **P2**：焦点违规恢复与报告、按应用类型的操作指南、部署锁文件、部署后自检、可选自动写客户端配置、Agent 兼容性黑名单。
+- 与现有设计冲突或不适用的：Playwright 内置、自动批准、公网签名校验、空闲退出。
