@@ -55,6 +55,8 @@ internal sealed class RelativeInputController : IDisposable
         window.Activated += OnActivityChanged;
         window.Deactivated += OnActivityChanged;
         window.StateChanged += OnActivityChanged;
+        window.LocationChanged += OnActivityChanged;
+        window.SizeChanged += OnActivityChanged;
         window.IsVisibleChanged += OnVisibility;
     }
     /// <summary>
@@ -81,7 +83,8 @@ internal sealed class RelativeInputController : IDisposable
     private void ObserveGesture(int message, int key, bool alt)
     {
         _gesture.ObserveMessage(message, key, alt || Status?.CursorVisible == true);
-        if (_gesture.Released) ReleasePointer();
+        var pressingAlt = (message is 0x100 or 0x104) && (key is 0x12 or 0xA4 or 0xA5);
+        if (_gesture.Released || alt || pressingAlt) ReleasePointer();
     }
 
     private void Poll(object? sender, EventArgs e) => Synchronize();
@@ -155,7 +158,7 @@ internal sealed class RelativeInputController : IDisposable
 
         var inputAvailable = UpdateCapture();
         // 键盘仍由 RDP 原生输入转发；这里只根据鼠标捕获状态决定是否授权相对输入。
-        _activity.Update(true, Captured, false, inputAvailable);
+        _activity.Update(session.Ready, Captured, false, inputAvailable);
         if (_activity.PollInterval is { } interval && _poll.Interval != interval) _poll.Interval = interval;
         _poll.Start();
     }
@@ -184,20 +187,54 @@ internal sealed class RelativeInputController : IDisposable
             return false;
         }
 
-        var inputWindow = ChildSessionNativeMethods.GetRdpInputWindow(_window.RdpHost.Handle);
-        if (inputWindow == 0) { Release(); return false; }
-        _capture.Observe(inputWindow, _window.RdpHost.Handle);
-        WindowNativeMethods.TryGetWindowRect(_window.RdpHost.Handle, out var bounds);
-        var point = CursorInput.Cursor();
-        var inside = point.X >= bounds.Left && point.X < bounds.Right && point.Y >= bounds.Top && point.Y < bounds.Bottom;
-        var capture = !alt && !_gesture.Released && Status?.CursorVisible == false && inside
-            && (Captured || (!_capture.HasLegacyButtons && !AnyMouseButtonDown()))
-            && ChildSessionNativeMethods.IsRdpInputWindowFocused(_window.RdpHost.Handle);
+        var inputWindow = ChildSessionNativeMethods.GetRdpInputWindow(_host.Handle);
+        if (inputWindow == 0 || !TryGetViewportBounds(out var bounds))
+        {
+            Release();
+            _capture.Detach();
+            return false;
+        }
+        _capture.Observe(inputWindow, _host.Handle);
+
+        if (!CursorInput.TryCursor(out var point))
+        {
+            ReleasePointer();
+            return true;
+        }
+
+        var capture = !alt && !_gesture.Released && Status?.CursorVisible == false
+            && (Captured || (Contains(bounds, point)
+                && (_capture.HasLegacyButtons || !AnyMouseButtonDown())))
+            && ChildSessionNativeMethods.HasRdpClientFocus(_host.Handle);
         if (!capture) { ReleasePointer(); return true; }
         _capture.Start(inputWindow, bounds);
         _capture.Constrain(bounds);
         return true;
     }
+
+    private bool TryGetViewportBounds(out WindowNativeMethods.NativeRect bounds)
+    {
+        bounds = default;
+        if (!_host.IsHandleCreated
+            || !ChildSessionNativeMethods.TryGetClientRect(_host.Handle, out var width, out var height)
+            || !ChildSessionNativeMethods.TryGetClientOrigin(_host.Handle, out var left, out var top))
+        {
+            return false;
+        }
+
+        bounds = new WindowNativeMethods.NativeRect
+        {
+            Left = left,
+            Top = top,
+            Right = left + width,
+            Bottom = top + height
+        };
+        return true;
+    }
+
+    private static bool Contains(WindowNativeMethods.NativeRect bounds, (int X, int Y) point) =>
+        point.X >= bounds.Left && point.X < bounds.Right
+        && point.Y >= bounds.Top && point.Y < bounds.Bottom;
     private async Task StartSessionAsync(uint id)
     {
         using var start = new CancellationTokenSource();
@@ -326,6 +363,8 @@ internal sealed class RelativeInputController : IDisposable
         _window.Activated -= OnActivityChanged;
         _window.Deactivated -= OnActivityChanged;
         _window.StateChanged -= OnActivityChanged;
+        _window.LocationChanged -= OnActivityChanged;
+        _window.SizeChanged -= OnActivityChanged;
         _window.IsVisibleChanged -= OnVisibility;
         StopSession();
         _capture.Dispose();
