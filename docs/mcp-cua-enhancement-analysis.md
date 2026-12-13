@@ -411,8 +411,24 @@ DesktopTwin 是**桌面输入隔离**，不是文件/网络沙箱。子会话仍
 
 结论：cua-driver 最值得借鉴的是**“后台投递能力检测 + 结构化拒绝 + 动作结果契约”**，其次是 `capture_id` 式帧绑定和窗口目标歧义处理。这些都能直接落到我们现有的 `act`、`delivery`、`frameId` 和错误码上。
 
-### 8.4 优先级
+### 8.4 借鉴项分级
 
-- **P1**：弹窗/模态对话框处理、`controllable` 标记、`appKind`/`recommended`、Agent 版本目录 + junction 原子升级、后台投递静默丢弃检测与结构化拒绝、`capture_id` 式帧/会话绑定、`effect` 语义升级（`suspected_noop`/`refused` + `next_call`）、窗口目标歧义拒绝。
-- **P2**：焦点违规恢复与报告、按应用类型的操作指南/usage skill、部署锁文件、部署后自检、可选自动写客户端配置、Agent 兼容性黑名单、按事件复核帧、输入排空保护、负向/模糊测试、`action-support` 式兼容性矩阵、权限模式 + 能力清单、服务级 text-only 开关、元数据型审计日志。
-- 与现有设计冲突或不适用的：Playwright 内置、自动批准、公网签名校验、空闲退出。
+| 级别 | 项目 | 借鉴项 | 理由 |
+| --- | --- | --- | --- |
+| **P0** | cua-driver | 后台投递静默丢弃检测 + `background_unavailable`/`background_occluded`/`background_uipi_blocked` 结构化拒绝 | 直接消除“返回成功但没生效”，改动集中在 delivery 层 |
+| **P0** | cua-driver | 坐标动作前的命中测试（点击已做，继续覆盖 drag/scroll） | 防止点击/拖拽落到覆盖窗口，和现有 frame 校验互补 |
+| **P0** | cua-driver | 窗口目标歧义拒绝：PID 多窗口时返回 `ambiguous_window_target` + 候选 | 避免默认回退到前台窗口导致操作错窗口 |
+| **P0** | cua-driver | `effect` 补 `suspected_noop`/`refused`，并增加 `hint`/`next_call` | 让客户端知道“下一步该做什么”，而不是只看到失败 |
+| **P0** | ok-use | 弹窗/模态对话框 `popups` + 后台动作阻断 | 模态框未处理时后台消息可能绕过它，属于正确性和安全问题 |
+| **P1** | cua-driver | `capture_id` 式帧绑定：会话/目标/几何/代次 + `capture_*` 错误码 | 比现有 `frameId` 更严格，避免旧帧或跨会话误用 |
+| **P1** | cua-driver | `effect` 与 `verify_state` 分离：动作事实 vs 后置条件 | 让“已发送”和“已达成目标”不再混在一个字段里 |
+| **P1** | ok-use | `controllable` 标记、`appKind`/`recommended` 方法顾问 | 客户端可提前规避 UIPI 窗口，并选对 UIA/截图路径 |
+| **P1** | cua-driver | Agent 版本目录 + junction 原子升级/回滚 | 避免覆盖运行中的 Agent，升级失败可回滚 |
+| **P1** | cua-driver | 权限模式 + 能力清单（`standard`/`bounded`/`unrestricted`） | 为后续只读/白名单提供清晰模型，而不是零散开关 |
+| **P2** | ok-use | 焦点违规恢复与报告、随 MCP 提供的 usage skill | 提升“不抢焦点”的可验证性和客户端上手速度 |
+| **P2** | cua-driver | 服务级 `text-only`、每应用兼容性矩阵、按事件复核、输入排空 | 纯文本模型、按应用预期和取消语义的体验优化 |
+| **P2** | cua-driver | 部署锁、部署后自检、可选自动写客户端配置、Agent 兼容性黑名单 | 部署与运维便利性 |
+| **P2** | cua-driver | 元数据型审计日志（只存白名单元数据、默认关闭、权限门控） | 为后续审计提供隐私友好的边界 |
+| **P3** | — | Playwright 内置/CDP 代理、自动批准、公网签名校验、空闲退出、完整 Computer History | 与现有“子会话隔离 + 客户端直连 CDP”的设计冲突或成本过高 |
+
+结论：**P0 集中在正确性（投递能力、命中、歧义窗口、动作语义、弹窗）**；P1 是协议和部署的结构性改进；P2 是体验与运维；P3 明确不做。
