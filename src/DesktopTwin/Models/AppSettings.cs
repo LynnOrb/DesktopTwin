@@ -344,6 +344,12 @@ public sealed class McpSettings
     /// 主进程与分身代理之间的命名管道名。为空时生成随机值。
     /// </summary>
     public string PipeName { get; set; } = string.Empty;
+
+    /// <summary>
+    /// 纯文本模式：不返回截图图像，observe/act 不附带截图。
+    /// 暂无界面开关，可在 settings.json 的 mcp.textOnly 中启用。
+    /// </summary>
+    public bool TextOnly { get; set; }
 }
 
 /// <summary>

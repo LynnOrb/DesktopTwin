@@ -2247,7 +2247,8 @@ public partial class MainWindowViewModel : ObservableObject
                     _mcpAccessToken,
                     settings.Port,
                     () => _settings.Current.Mcp.PipeName,
-                    hostController: hostController);
+                    hostController: hostController,
+                    textOnly: _settings.Current.Mcp.TextOnly);
                 _mcpServer.Start();
             }
 

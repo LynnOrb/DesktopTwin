@@ -116,7 +116,10 @@ internal sealed partial class McpProtocolHandler
 
     private async Task<JsonObject> BuildHealthPayloadAsync(CancellationToken cancellationToken)
     {
-        var payload = new JsonObject();
+        var payload = new JsonObject
+        {
+            ["textOnly"] = _textOnly
+        };
         var warnings = new JsonArray();
 
         if (_hostController is not null

@@ -41,6 +41,17 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
   -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}"
 ```
 
+## 纯文本模式
+
+纯文本客户端可以在 `%AppData%\DesktopTwin\settings.json` 把 `mcp.textOnly` 设为 `true`，然后重启 MCP 服务（界面开关后续补）：
+
+- `observe` 强制 `includeImage=never`，不附带截图；
+- `act` 强制 `screenshotAfter=false`；
+- `desktop_screenshot` 不调用代理，返回 `textOnly=true` 和说明；
+- `desktop_status` / `desktop_doctor` 返回 `textOnly`，便于客户端确认。
+
+该模式只影响图像，不影响 UIA、窗口和动作结果。
+
 ## 工具
 
 共 44 个工具。截图区域、鼠标坐标和窗口坐标都属于分身桌面坐标系。
@@ -59,7 +70,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 `snapshotId` 缓存 5 分钟。`diffFromSnapshotId` 只返回新增/变化/删除的 UIA 元素（`uia.diff=true`，`uia.nodes` 省略）；基础快照过期时返回完整树并附 `warnings`，`diffOnly=false` 可同时返回完整树和增量。`query` 只保留名称、AutomationId、类名或控件类型包含该子串的元素及祖先，不能与 `diffFromSnapshotId` 同用；`collapse` 默认 `true`，同层同控件类型超过 `collapseThreshold`（默认 12）时折叠并在父节点写 `collapsed`；`includeImage=auto` 只在没有 `query`/`diff` 时附带截图。
 
-截图成功后返回 `frameId` 和 `frameTtlMs`（5 分钟）。把 `frameId` 传给 `desktop_act` 时，窗口移动/缩放、分辨率变化或帧过期会返回 `frame_stale`/`frame_expired`；`clickable=false` 表示显式区域截图，或窗口完全在屏幕外时未裁剪（图像是整张桌面）。
+截图成功后返回 `frameId` 和 `frameTtlMs`（5 分钟）。把 `frameId` 传给 `desktop_act` 时，窗口移动/缩放、分辨率变化或帧过期会返回 `frame_stale`/`frame_expired`；`clickable=false` 表示显式区域截图，或窗口完全在屏幕外时未裁剪（图像是整张桌面）。act 会把帧的窗口客户区几何随每个坐标动作发给代理，代理在投递前复核；多步 act 中途窗口移动也会返回 `frame_stale`，而不是点到旧坐标。
 
 `desktop_act` 的 `steps` 动作（最多 20 步）：
 

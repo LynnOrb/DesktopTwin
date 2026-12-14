@@ -2851,6 +2851,120 @@ public sealed class McpProtocolHandlerTests
     }
 
     [Fact]
+    public async Task act把帧窗口几何随坐标动作发给代理()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_get_info"] = JsonSerializer.SerializeToElement(new
+        {
+            virtualScreen = new { left = 0, top = 0, width = 1280, height = 720 }
+        });
+        bridge.Results["desktop_window_list"] = JsonSerializer.SerializeToElement(new
+        {
+            windows = new[]
+            {
+                new
+                {
+                    windowId = 10,
+                    title = "测试",
+                    bounds = new { left = 0, top = 0, width = 500, height = 400 },
+                    clientBounds = new { left = 5, top = 30, width = 480, height = 350 }
+                }
+            },
+            count = 1
+        });
+        bridge.Results["desktop_screenshot"] = JsonSerializer.SerializeToElement(new
+        {
+            width = 480,
+            height = 350,
+            left = 5,
+            top = 30,
+            mimeType = "image/png",
+            data = Convert.ToBase64String(new byte[] { 1, 2, 3 })
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var shot = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_screenshot","arguments":{"windowId":10}}}
+            """), CancellationToken.None);
+        var frameId = shot!["result"]!["structuredContent"]!["frameId"]!.GetValue<string>();
+
+        var act = await handler.HandleAsync(JsonNode.Parse(
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"desktop_act\",\"arguments\":{\"frameId\":\""
+            + frameId
+            + "\",\"steps\":[{\"action\":\"click\",\"x\":100,\"y\":100}]}}}"), CancellationToken.None);
+
+        Assert.False(act!["result"]!["isError"]!.GetValue<bool>());
+        var arguments = bridge.ArgumentsByOperation["desktop_mouse_click"];
+        Assert.Equal(10, arguments.GetProperty("expectedWindowId").GetInt64());
+        Assert.Equal(5, arguments.GetProperty("expectedWindowLeft").GetInt32());
+        Assert.Equal(30, arguments.GetProperty("expectedWindowTop").GetInt32());
+        Assert.Equal(480, arguments.GetProperty("expectedWindowWidth").GetInt32());
+        Assert.Equal(350, arguments.GetProperty("expectedWindowHeight").GetInt32());
+    }
+
+    [Fact]
+    public async Task textOnly截图返回文本说明且不调用代理()
+    {
+        var bridge = new RecordingBridge();
+        var handler = new McpProtocolHandler(
+            bridge,
+            () => "DesktopTwin.AgentControl.test",
+            textOnly: true);
+
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_screenshot","arguments":{}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var payload = GetToolPayloadFromResponse(response);
+        Assert.True(payload["textOnly"]!.GetValue<bool>());
+        Assert.DoesNotContain(
+            response["result"]!["content"]!.AsArray(),
+            node => node!["type"]!.GetValue<string>() == "image");
+        Assert.DoesNotContain("desktop_screenshot", bridge.Operations);
+    }
+
+    [Fact]
+    public async Task textOnly观察不请求截图并在状态中标记()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_get_info"] = JsonSerializer.SerializeToElement(new
+        {
+            virtualScreen = new { left = 0, top = 0, width = 1280, height = 720 },
+            sessionId = 3
+        });
+        bridge.Results["desktop_window_list"] = JsonSerializer.SerializeToElement(new
+        {
+            windows = Array.Empty<object>(),
+            count = 0
+        });
+        bridge.Results["desktop_uia_tree"] = JsonSerializer.SerializeToElement(new
+        {
+            nodes = Array.Empty<object>(),
+            count = 0
+        });
+
+        var handler = new McpProtocolHandler(
+            bridge,
+            () => "DesktopTwin.AgentControl.test",
+            textOnly: true);
+
+        var observe = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_observe","arguments":{"includeImage":"always","includeFocus":false,"includeUia":false,"includeWindows":false}}}
+            """), CancellationToken.None);
+
+        Assert.False(observe!["result"]!["isError"]!.GetValue<bool>());
+        Assert.DoesNotContain("desktop_screenshot", bridge.Operations);
+        var payload = GetToolPayloadFromResponse(observe);
+        Assert.Null(payload["screenshot"]);
+
+        var status = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_status","arguments":{}}}
+            """), CancellationToken.None);
+        Assert.True(GetToolPayloadFromResponse(status!)["textOnly"]!.GetValue<bool>());
+    }
+
+    [Fact]
     public async Task 区域截图帧拒绝帧外坐标()
     {
         var bridge = new RecordingBridge();

@@ -442,6 +442,15 @@ internal sealed partial class McpProtocolHandler
             return Error(id, -32602, argumentError);
         }
 
+        if (_textOnly && string.Equals(toolName, "desktop_screenshot", StringComparison.Ordinal))
+        {
+            return Result(id, BuildJsonResult(new JsonObject
+            {
+                ["textOnly"] = true,
+                ["message"] = "text-only 模式已禁用截图；请使用 observe 的窗口和 UIA 信息。"
+            }));
+        }
+
         if (string.Equals(toolName, "desktop_observe", StringComparison.Ordinal))
         {
             return await ObserveAsync(id, arguments, cancellationToken).ConfigureAwait(false);

@@ -25,6 +25,11 @@ internal sealed partial class McpProtocolHandler
             return Result(id, ToolError("agent_unavailable", "分身控制通道尚未启动。"));
         }
 
+        if (_textOnly)
+        {
+            arguments["screenshotAfter"] = false;
+        }
+
         if (arguments["steps"] is not JsonArray steps || steps.Count == 0)
         {
             return Result(id, ToolError("invalid_arguments", "steps 必须包含至少一个动作。"));
@@ -424,6 +429,26 @@ internal sealed partial class McpProtocolHandler
             if (stepArguments is not null)
             {
                 stepArguments["delivery"] = stepDelivery;
+            }
+
+            if (stepArguments is not null
+                && frame is not null
+                && frame.WindowId is > 0
+                && frame.WindowWidth > 0
+                && frame.WindowHeight > 0
+                && operation is "desktop_mouse_click"
+                    or "desktop_mouse_move"
+                    or "desktop_mouse_scroll"
+                    or "desktop_mouse_drag"
+                    or "desktop_mouse_button")
+            {
+                // 帧坐标只在窗口几何未变时有效；把期望几何随输入发给代理，
+                // 由代理在投递前复核，避免多步 act 中途窗口移动后点到旧坐标。
+                stepArguments["expectedWindowId"] = frame.WindowId.Value;
+                stepArguments["expectedWindowLeft"] = frame.WindowLeft;
+                stepArguments["expectedWindowTop"] = frame.WindowTop;
+                stepArguments["expectedWindowWidth"] = frame.WindowWidth;
+                stepArguments["expectedWindowHeight"] = frame.WindowHeight;
             }
 
             if (stepArguments is not null

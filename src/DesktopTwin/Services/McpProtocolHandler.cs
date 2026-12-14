@@ -67,6 +67,7 @@ internal sealed partial class McpProtocolHandler
 
     private readonly McpProcedureStore _procedureStore;
     private readonly object _procedureLock = new();
+    private readonly bool _textOnly;
     private McpProcedure? _recording;
     private bool _replaying;
 
@@ -95,11 +96,13 @@ internal sealed partial class McpProtocolHandler
         Func<string?> pipeNameProvider,
         IMcpHostController? hostController = null,
         McpProcedureStore? procedureStore = null,
-        string? browserStatePath = null)
+        string? browserStatePath = null,
+        bool textOnly = false)
     {
         _agentBridge = agentBridge;
         _pipeNameProvider = pipeNameProvider;
         _hostController = hostController;
+        _textOnly = textOnly;
         _procedureStore = procedureStore ?? new McpProcedureStore();
         _browserStatePath = browserStatePath
                             ?? Path.Combine(
@@ -196,7 +199,7 @@ internal sealed partial class McpProtocolHandler
         }
 
         var parameters = parametersNode as JsonObject ?? new JsonObject();
-        return method switch
+        var response = method switch
         {
             "initialize" => Result(id, BuildInitializeResult(parameters)),
             "ping" => Result(id, new JsonObject()),
@@ -209,6 +212,43 @@ internal sealed partial class McpProtocolHandler
             "prompts/list" => Result(id, new JsonObject { ["prompts"] = new JsonArray() }),
             _ => Error(id, -32601, "Method not found")
         };
+        return response is null ? null : ApplyTextOnly(response);
+    }
+
+    /// <summary>
+    /// text-only 模式下移除所有图片内容块，避免纯文本模型收到 base64。
+    /// 截图工具在调用入口已经短路，这里兜底 observe/act 的残留图片。
+    /// </summary>
+    private JsonObject ApplyTextOnly(JsonObject response)
+    {
+        if (!_textOnly
+            || response["result"] is not JsonObject result
+            || result["content"] is not JsonArray content)
+        {
+            return response;
+        }
+
+        var removed = false;
+        for (var index = content.Count - 1; index >= 0; index--)
+        {
+            if (content[index] is JsonObject item
+                && string.Equals(ReadString(item["type"]), "image", StringComparison.Ordinal))
+            {
+                content.RemoveAt(index);
+                removed = true;
+            }
+        }
+
+        if (removed)
+        {
+            content.Add(new JsonObject
+            {
+                ["type"] = "text",
+                ["text"] = "[image omitted: MCP text-only mode]"
+            });
+        }
+
+        return response;
     }
 
     private JsonObject BuildInitializeResult(JsonObject parameters)

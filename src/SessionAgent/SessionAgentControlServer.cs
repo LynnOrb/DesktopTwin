@@ -1211,8 +1211,63 @@ namespace DesktopTwinSessionAgent
             }
         }
 
+        /// <summary>
+        /// 帧坐标对应的窗口几何在投递前复核。窗口移动/缩放后旧截图坐标失效，
+        /// 返回 frame_stale，客户端应重新 observe 或截图。
+        /// </summary>
+        private static void ValidateExpectedWindow(Dictionary<string, object> args)
+        {
+            if (!HasValue(args, "expectedWindowId"))
+            {
+                return;
+            }
+
+            var expectedId = GetLong(args, "expectedWindowId", 1, Int64.MaxValue);
+            var expectedLeft = GetInt(args, "expectedWindowLeft", null, null);
+            var expectedTop = GetInt(args, "expectedWindowTop", null, null);
+            var expectedWidth = GetInt(args, "expectedWindowWidth", null, null);
+            var expectedHeight = GetInt(args, "expectedWindowHeight", null, null);
+
+            var window = new IntPtr(expectedId);
+            if (!DesktopNative.IsWindow(window))
+            {
+                throw new AgentOperationException(
+                    "frame_stale",
+                    "目标窗口已关闭或句柄已失效，请重新 observe 或截图后再操作。");
+            }
+
+            DesktopNative.Rect client;
+            if (!DesktopNative.GetClientRect(window, out client))
+            {
+                throw new AgentOperationException(
+                    "frame_unverifiable",
+                    "无法读取目标窗口客户区，旧截图坐标无法校验；请重新 observe 或截图。");
+            }
+
+            var origin = new DesktopNative.Point { X = 0, Y = 0 };
+            if (!DesktopNative.ClientToScreen(window, ref origin))
+            {
+                throw new AgentOperationException(
+                    "frame_unverifiable",
+                    "无法读取目标窗口位置，旧截图坐标无法校验；请重新 observe 或截图。");
+            }
+
+            var width = client.Right - client.Left;
+            var height = client.Bottom - client.Top;
+            if (origin.X != expectedLeft
+                || origin.Y != expectedTop
+                || width != expectedWidth
+                || height != expectedHeight)
+            {
+                throw new AgentOperationException(
+                    "frame_stale",
+                    "目标窗口几何已变化，请重新 observe 或截图后再操作。");
+            }
+        }
+
         public static object MouseMove(Dictionary<string, object> args)
         {
+            ValidateExpectedWindow(args);
             var x = GetInt(args, "x", -100000, 100000);
             var y = GetInt(args, "y", -100000, 100000);
             var durationMs = HasValue(args, "durationMs")
@@ -1291,6 +1346,7 @@ namespace DesktopTwinSessionAgent
             Dictionary<string, object> args,
             Func<bool> validateBeforeMouseDown = null)
         {
+            ValidateExpectedWindow(args);
             var x = GetInt(args, "x", null, null);
             var y = GetInt(args, "y", null, null);
             var button = GetString(args, "button", false) ?? "left";
@@ -1433,6 +1489,7 @@ namespace DesktopTwinSessionAgent
 
         public static object MouseDrag(Dictionary<string, object> args)
         {
+            ValidateExpectedWindow(args);
             var fromX = GetInt(args, "fromX", null, null);
             var fromY = GetInt(args, "fromY", null, null);
             var toX = GetInt(args, "toX", null, null);
@@ -1518,6 +1575,7 @@ namespace DesktopTwinSessionAgent
 
         public static object MouseScroll(Dictionary<string, object> args)
         {
+            ValidateExpectedWindow(args);
             var x = GetInt(args, "x", null, null);
             var y = GetInt(args, "y", null, null);
             var delta = GetInt(args, "delta", -10000, 10000);
@@ -1549,6 +1607,7 @@ namespace DesktopTwinSessionAgent
 
         public static object MouseButton(Dictionary<string, object> args)
         {
+            ValidateExpectedWindow(args);
             var button = GetString(args, "button", false) ?? "left";
             var action = (GetString(args, "action", true) ?? string.Empty).ToLowerInvariant();
             var flags = GetButtonFlags(button);
