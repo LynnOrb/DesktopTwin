@@ -231,3 +231,27 @@ coderabbit review --committed --base github/main --fresh --agent
 #2 #3 #4 #10 #13 #20 #26 #29 #36 #42 #44 #46 #49 #50 #52 #53 #55 #56 #58 #68 #72 #75 #81 #87
 
 #76 已在现有实现中满足（RecordFocusAsync 会保存 ensureVisible）。
+## 第五轮复核（2026-12-14，commit 5e671a7）
+
+云端 `@coderabbitai full review` 共 36 Major、40 Minor、1 Nitpick。本轮修复与 effect/delivery 直接相关的快速项，其余按既有延后项处理。
+
+### 已修复
+
+- act 中途 delivery/evidence 无效时保留已完成步骤（`ActValidationFailure`）。
+- 按步骤实际目标（frameId/step windowId）逐步骤检查模态对话框。
+- 后台元素点击复用窗口类拒绝矩阵，返回 `background_unavailable`。
+- UIA 缓存命中 RuntimeId 时刷新包装对象，避免返回已销毁控件。
+- 回放优先读取 `structuredContent`，结构化错误保留 `code: message`。
+- 未知工具统计归入固定 `invalid_tool` 项。
+
+### 延后
+
+- `type` + `mode=auto/clipboard` 的键盘回退焦点检查（#26，需要代理回报实际路径）。
+- 键盘重复总时长与取消（#10/#7）。
+- 进程树清理输出读取期限（#12/#5）。
+- 浏览器 PID 身份校验、profile 预留/所有权、列表写回代次、端点身份、启动清理（安全类/较大改动）。
+- RDP 视口缩放比例（#2）。
+- 启动时管道参数覆盖安装记录（#5）。
+- 停止 MCP 时取消后台终端操作（#39）。
+- smoke 脚本会话归属（#41）。
+- 测试顺序断言（Nitpick）。
