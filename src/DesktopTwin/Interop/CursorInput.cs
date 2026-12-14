@@ -27,6 +27,9 @@ internal static class CursorInput
         return position;
     }
 
+    internal static IntPtr WindowAt(int x, int y) =>
+        WindowFromPoint(new NativePoint { X = x, Y = y });
+
     [StructLayout(LayoutKind.Sequential)]
     private struct NativePoint
     {
@@ -41,4 +44,7 @@ internal static class CursorInput
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetCursorPos(out NativePoint point);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(NativePoint point);
 }

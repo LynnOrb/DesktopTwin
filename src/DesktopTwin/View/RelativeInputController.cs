@@ -98,14 +98,14 @@ internal sealed class RelativeInputController : IDisposable
         if (!alt
             && !_gameMouseState.AltHeld
             && CaptureReleaseGesture.IsCaptureClick(message)
-            && IsCursorInsideClientOnce()
             && ShouldRun(
                 _settings.Current.Session.RelativeMouseMode,
                 _settings.Current.Session.WatchMode,
                 _service.IsLoginComplete,
                 _service.ConnectedState == 1))
         {
-            // 只有客户区内的点击才进入限制；标题栏/窗口外的消息不会到这里。
+            // 消息过滤器已确认点击发生在 RDP 控件或其子窗口上；
+            // 标题栏/窗口外的点击不会进入这里。
             _gameMouseState.Engage();
         }
 
@@ -122,8 +122,8 @@ internal sealed class RelativeInputController : IDisposable
     private void EndAltPause()
     {
         if (!_gameMouseState.AltHeld) return;
-        // Alt 按住期间不做位置计算；只在松开时判断一次。
-        _gameMouseState.EndAlt(IsCursorInsideClientOnce());
+        // Alt 按住期间不做位置计算；只在松开时判断一次是否仍有资格恢复。
+        _gameMouseState.EndAlt(CanResumeAfterAlt());
         if (!_gameMouseState.Engaged) ReleasePointer();
     }
 
@@ -173,9 +173,7 @@ internal sealed class RelativeInputController : IDisposable
             return;
         }
         if (session.Failure is { } failure) { Fail(new InvalidOperationException(failure)); return; }
-        var handle = new WindowInteropHelper(_window).Handle;
-        var foreground = _window.IsVisible && _window.WindowState != WindowState.Minimized
-            && ChildSessionNativeMethods.GetForegroundWindow() == handle;
+        var foreground = IsForeground();
         if (!foreground || !session.Ready)
         {
             _gameMouseState.Reset();
@@ -298,10 +296,46 @@ internal sealed class RelativeInputController : IDisposable
         point.X >= bounds.Left && point.X < bounds.Right
         && point.Y >= bounds.Top && point.Y < bounds.Bottom;
 
-    private bool IsCursorInsideClientOnce() =>
-        TryGetViewportBounds(out var bounds)
-        && CursorInput.TryCursor(out var point)
-        && Contains(bounds, point);
+    /// <summary>
+    /// Alt 松开时是否仍有资格回到“已限制”状态。
+    /// 必须同时满足：桌面分身仍在前台、模式仍有效、光标在 RDP 客户区内，
+    /// 且光标下面确实是 RDP 控件（防止被别的窗口/置顶浮层覆盖）。
+    /// </summary>
+    private bool CanResumeAfterAlt()
+    {
+        if (!IsForeground()
+            || !ShouldRun(
+                _settings.Current.Session.RelativeMouseMode,
+                _settings.Current.Session.WatchMode,
+                _service.IsLoginComplete,
+                _service.ConnectedState == 1))
+        {
+            return false;
+        }
+
+        if (!TryGetViewportBounds(out var bounds) || !CursorInput.TryCursor(out var point))
+        {
+            return false;
+        }
+
+        if (!Contains(bounds, point))
+        {
+            return false;
+        }
+
+        var under = CursorInput.WindowAt(point.X, point.Y);
+        return under != IntPtr.Zero
+            && (under == _host.Handle || RawMouseNative.IsChild(_host.Handle, under));
+    }
+
+    private bool IsForeground()
+    {
+        var handle = new WindowInteropHelper(_window).Handle;
+        return handle != IntPtr.Zero
+            && _window.IsVisible
+            && _window.WindowState != WindowState.Minimized
+            && ChildSessionNativeMethods.GetForegroundWindow() == handle;
+    }
     private async Task StartSessionAsync(uint id)
     {
         using var start = new CancellationTokenSource();
