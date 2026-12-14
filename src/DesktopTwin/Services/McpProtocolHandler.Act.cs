@@ -264,7 +264,7 @@ internal sealed partial class McpProtocolHandler
                     ["index"] = index,
                     ["action"] = action,
                     ["ok"] = true,
-                    ["effect"] = "completed",
+                    ["effect"] = "confirmed",
                     ["milliseconds"] = milliseconds
                 });
                 continue;
