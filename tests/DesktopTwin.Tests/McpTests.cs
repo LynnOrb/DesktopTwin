@@ -1140,7 +1140,7 @@ public sealed class McpProtocolHandlerTests
         var bridge = new RecordingBridge();
         bridge.Results["desktop_get_info"] = JsonSerializer.SerializeToElement(new
         {
-            apiVersion = 7,
+            apiVersion = 2,
             sessionId = 3,
             foregroundWindowId = 10
         });
@@ -1165,7 +1165,7 @@ public sealed class McpProtocolHandlerTests
         Assert.True(payload["session"]!["connected"]!.GetValue<bool>());
         Assert.True(payload["agentAvailable"]!.GetValue<bool>());
         Assert.True(payload["agentCompatible"]!.GetValue<bool>());
-        Assert.Equal(7, payload["requiredAgentApiVersion"]!.GetValue<int>());
+        Assert.Equal(2, payload["requiredAgentApiVersion"]!.GetValue<int>());
     }
 
     [Fact]
