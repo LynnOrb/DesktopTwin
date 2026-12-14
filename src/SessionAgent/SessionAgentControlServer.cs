@@ -665,7 +665,7 @@ namespace DesktopTwinSessionAgent
     /// </summary>
     internal static class DesktopOperations
     {
-        public const int ApiVersion = 6;
+        public const int ApiVersion = 7;
         private const int MaxClipboardTextCharacters = 1000000;
         private static readonly int InputSize = Marshal.SizeOf(typeof(DesktopNative.Input));
         private static readonly Dictionary<string, int> NamedKeys = BuildNamedKeys();

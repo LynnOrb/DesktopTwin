@@ -38,7 +38,7 @@ internal sealed partial class McpProtocolHandler
         WriteIndented = true
     };
 
-    internal const int RequiredAgentApiVersion = 6;
+    internal const int RequiredAgentApiVersion = 7;
 
     private readonly object _snapshotLock = new();
     private readonly Dictionary<string, SnapshotState> _snapshots = new(StringComparer.Ordinal);

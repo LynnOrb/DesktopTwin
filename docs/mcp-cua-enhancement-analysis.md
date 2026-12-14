@@ -433,4 +433,4 @@ DesktopTwin 是**桌面输入隔离**，不是文件/网络沙箱。子会话仍
 
 结论：**P0 集中在正确性（投递能力、命中、歧义窗口、动作语义、弹窗）**；P1 是协议和部署的结构性改进；P2 是体验与运维；P3 明确不做。
 
-已落地（2026-12-14）：命中测试（点击/拖拽/滚动）、后台静默丢弃拒绝、`ambiguous_window_target`、`popups`/`blocked_by_modal_dialog`、错误 `hint`/`next_call`；`effect` 改为 `confirmed/partial/unverifiable/suspected_noop/refused` 并新增 `verification`；`delivery` 默认 `foreground`、显式 `background`、失败不回退；Agent API 升至 6；`window_list`/`observe` 增加 `controllable`、`appKind`、`backgroundDelivery`；`textOnly` 服务级开关；坐标动作由代理在投递前复核帧窗口几何。
+已落地（2026-12-14）：命中测试（点击/拖拽/滚动）、后台静默丢弃拒绝、`ambiguous_window_target`、`popups`/`blocked_by_modal_dialog`、错误 `hint`/`next_call`；`effect` 改为 `confirmed/partial/unverifiable/suspected_noop/refused` 并新增 `verification`；`delivery` 默认 `foreground`、显式 `background`、失败不回退；Agent API 升至 7；`window_list`/`observe` 增加 `controllable`、`appKind`、`backgroundDelivery`；`textOnly` 服务级开关；坐标动作由代理在投递前复核帧窗口几何。
