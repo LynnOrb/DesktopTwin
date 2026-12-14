@@ -750,7 +750,8 @@ namespace DesktopTwinSessionAgent
             return new Dictionary<string, object>
             {
                 { "elementId", GetCachedId(element) },
-                { "ok", true }
+                { "ok", true },
+                { "mode", "uia" }
             };
         }
 
