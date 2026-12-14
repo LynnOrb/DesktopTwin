@@ -405,6 +405,10 @@ RDP 子会话中的 SessionAgent（默认管理员）
 | 「正在启动分身代理」 | 等待几秒；仍不消失时重连分身或查看代理安装日志 |
 | `agent_unavailable` | 子会话或控制管道未就绪；确认状态为「MCP 已就绪」 |
 | `agent_version_mismatch` | 代理旧版本；重连会话或部署代理，确保 `agentApiVersion` ≥ `requiredAgentApiVersion` |
+| `background_unavailable` / `background_not_supported` | 目标窗口类不支持后台投递，或该动作没有后台实现；改用 `delivery:"foreground"` 或 UIA 元素操作 |
+| `background_occluded` / `click_obscured` / `drag_obscured` / `scroll_obscured` | 目标被遮挡；先 `desktop_window_focus`，或改用 `delivery:"background"` |
+| `blocked_by_modal_dialog` | 目标窗口有模态对话框；先处理 `details.dialog` 指向的对话框 |
+| `ambiguous_window_target` | 匹配到多个窗口；用 `processId` 或更精确的 `className`/`titleContains` |
 | `window_offscreen` | 先 `desktop_window_focus(ensureVisible=true)` |
 | `invalid_coordinates` | 坐标超出虚拟屏幕；用 `desktop_status`/`observe` 获取边界 |
 | 截图或输入失败 | 确认未锁屏、不是 UAC 安全桌面，目标未被更高完整性阻止 |
