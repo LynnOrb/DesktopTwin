@@ -226,7 +226,7 @@ internal static class McpToolCatalog
                 """),
             Tool(
                 "desktop_window_list",
-                "List top-level windows on the child desktop with windowId, process id, title, class name and bounds.",
+                "List top-level windows on the child desktop with windowId, process id, title, class name, bounds, appKind, controllable (yes/no/unknown) and backgroundDelivery support for click and text.",
                 """
                 {"type":"object","properties":{"includeHidden":{"type":"boolean","default":false},"includeUntitled":{"type":"boolean","default":false}},"additionalProperties":false}
                 """),

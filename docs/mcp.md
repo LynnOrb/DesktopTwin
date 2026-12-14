@@ -331,7 +331,7 @@ desktop_browser_close {"browserId":"br-99d5d996c504","force":true}
 
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
-| `desktop_window_list` | 列出顶层窗口，返回 `bounds`、`clientBounds`、`ownerWindowId` | 可选 `includeHidden`、`includeUntitled` |
+| `desktop_window_list` | 列出顶层窗口，返回 `bounds`、`clientBounds`、`ownerWindowId`、`appKind`、`controllable`、`backgroundDelivery` | 可选 `includeHidden`、`includeUntitled` |
 | `desktop_window_focus` | 聚焦窗口；最小化时还原，不把最大化窗口退回普通尺寸；`ensureVisible` 移回屏幕外窗口 | `windowId`；可选 `ensureVisible` |
 | `desktop_window_close` | 发送 `WM_CLOSE` | `windowId` |
 | `desktop_process_list` | 列出分身会话进程 | 可选 `includePath` |
@@ -339,6 +339,12 @@ desktop_browser_close {"browserId":"br-99d5d996c504","force":true}
 | `desktop_process_kill` | 结束分身会话进程 | `processId`；可选 `elevated` |
 
 `desktop_window_close` 不会强制结束保存确认。`process_launch` 的 `waitForWindow` 支持 `titleContains`/`className`/`processId`；`stabilityMs>0` 时要求同一窗口几何持续该毫秒数，默认 0 匹配即返回。等待会优先绑定本次启动的 PID；多个候选且都不属于它时返回 `ambiguous_window_target`，不会误认已存在的同名窗口。结果带 `window`、`waitElapsedMs`、`windowStable`；超时 `window_not_found` 但保留启动结果。窗口/进程操作都校验当前子会话，拒绝跨会话目标和后台代理自身。
+
+`window_list` 和 `observe.windows` 还会返回三个提示字段，供客户端在动作前选路径：
+
+- `appKind`：`win32`、`wpf`、`chromium`、`tk`、`gtk`、`uwp`、`dialog` 或 `unknown`，按窗口类名判定；
+- `controllable`：`yes`/`no`/`unknown`，相对当前代理的完整性级别判断。`no` 表示目标完整性更高，UIA 和输入会被 UIPI 拦截；`unknown` 表示读不到目标进程令牌；
+- `backgroundDelivery`：`{ "click": "supported|unsupported|unknown", "text": "..." }`，与后台投递拒绝矩阵同源。`supported` 只表示未命中已知丢弃矩阵，不代表一定成功；`unsupported` 时直接用 `delivery=foreground` 或 UIA。
 
 `elevated=false`（默认）走 `SessionAgent`，代理管理员时使用 linked limited token 结束普通进程，没有则用代理令牌；失败不回退主进程。`elevated=true` 由主进程执行：启动用临时计划任务以最高令牌运行，结束用主进程管理员令牌，默认需要授权。提权启动 10 秒内无法确认 PID 时返回 `processId=null` 和 `warning`，可用 `desktop_process_list` 查找。没有普通权限令牌时 `elevated=false` 实际仍以管理员执行，返回 `elevated=true` 和 `warning`。
 

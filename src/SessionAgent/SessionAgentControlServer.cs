@@ -1427,18 +1427,8 @@ namespace DesktopTwinSessionAgent
 
         private static bool BackgroundClickWouldBeDropped(IntPtr window)
         {
-            var className = GetWindowClass(window);
-            return IsChromiumWindowClass(className)
-                   || className.StartsWith("HwndWrapper", StringComparison.Ordinal)
-                   || className == "TkTopLevel"
-                   || className.StartsWith("TkTopLevel.", StringComparison.Ordinal)
-                   || className.StartsWith("gdkWindow", StringComparison.Ordinal)
-                   || className.StartsWith("gdkSurface", StringComparison.Ordinal);
-        }
-
-        private static bool IsChromiumWindowClass(string className)
-        {
-            return className.StartsWith("Chrome_WidgetWin", StringComparison.OrdinalIgnoreCase);
+            return SessionAgentWindowTraits.IsBackgroundClickUnsupported(
+                GetWindowClass(window));
         }
 
         public static object MouseDrag(Dictionary<string, object> args)
@@ -1975,6 +1965,10 @@ namespace DesktopTwinSessionAgent
             var includeHidden = GetBool(args, "includeHidden", false);
             var includeUntitled = GetBool(args, "includeUntitled", false);
             var windows = new List<object>();
+            int agentIntegrityRid;
+            var agentIntegrityKnown =
+                SessionAgentTokenHelper.TryGetCurrentIntegrityRid(out agentIntegrityRid);
+            var controllableByProcess = new Dictionary<int, string>();
             DesktopNative.EnumWindows(delegate(IntPtr window, IntPtr parameter)
             {
                 if (!includeHidden && !DesktopNative.IsWindowVisible(window))
@@ -1999,7 +1993,30 @@ namespace DesktopTwinSessionAgent
                     { "processId", processId },
                     { "title", title },
                     { "className", className },
-                    { "visible", DesktopNative.IsWindowVisible(window) }
+                    { "visible", DesktopNative.IsWindowVisible(window) },
+                    { "appKind", SessionAgentWindowTraits.GetAppKind(className) },
+                    {
+                        "controllable",
+                        GetControllableState(
+                            processId,
+                            agentIntegrityKnown,
+                            agentIntegrityRid,
+                            controllableByProcess)
+                    },
+                    {
+                        "backgroundDelivery",
+                        new Dictionary<string, object>
+                        {
+                            {
+                                "click",
+                                SessionAgentWindowTraits.GetBackgroundSupport(className, true)
+                            },
+                            {
+                                "text",
+                                SessionAgentWindowTraits.GetBackgroundSupport(className, false)
+                            }
+                        }
+                    }
                 };
                 var owner = DesktopNative.GetWindow(window, 4);
                 item["ownerWindowId"] = owner == IntPtr.Zero ? 0L : owner.ToInt64();
@@ -2042,6 +2059,44 @@ namespace DesktopTwinSessionAgent
                 { "windows", windows },
                 { "count", windows.Count }
             };
+        }
+
+        /// <summary>
+        /// 相对代理自身的完整性级别判断窗口能否接收输入；读不到目标 token 时
+        /// 返回 unknown，避免把“无法确认”误报成“不可控”。
+        /// </summary>
+        private static string GetControllableState(
+            int processId,
+            bool agentIntegrityKnown,
+            int agentIntegrityRid,
+            Dictionary<int, string> cache)
+        {
+            string cached;
+            if (cache.TryGetValue(processId, out cached))
+            {
+                return cached;
+            }
+
+            string state;
+            if (!agentIntegrityKnown)
+            {
+                state = "unknown";
+            }
+            else
+            {
+                int targetRid;
+                if (!SessionAgentTokenHelper.TryGetProcessIntegrityRid(processId, out targetRid))
+                {
+                    state = "unknown";
+                }
+                else
+                {
+                    state = targetRid <= agentIntegrityRid ? "yes" : "no";
+                }
+            }
+
+            cache[processId] = state;
+            return state;
         }
 
         public static object FocusWindow(Dictionary<string, object> args)
@@ -3388,6 +3443,98 @@ namespace DesktopTwinSessionAgent
 
             public uint Down;
             public uint Up;
+        }
+    }
+
+    /// <summary>
+    /// 窗口类名到应用类型和后台投递能力的统一映射。拒绝矩阵必须与
+    /// <see cref="DesktopOperations"/> 和 <see cref="UiaOperations"/> 的实际
+    /// 投递逻辑共用，避免 window_list 的提示与实际结果不一致。
+    /// </summary>
+    internal static class SessionAgentWindowTraits
+    {
+        public static string GetAppKind(string className)
+        {
+            if (String.IsNullOrEmpty(className))
+            {
+                return "unknown";
+            }
+
+            if (className.StartsWith("Chrome_WidgetWin", StringComparison.OrdinalIgnoreCase))
+            {
+                return "chromium";
+            }
+
+            if (className.StartsWith("HwndWrapper", StringComparison.Ordinal))
+            {
+                return "wpf";
+            }
+
+            if (className == "TkTopLevel"
+                || className.StartsWith("TkTopLevel.", StringComparison.Ordinal))
+            {
+                return "tk";
+            }
+
+            if (className.StartsWith("gdkWindow", StringComparison.Ordinal)
+                || className.StartsWith("gdkSurface", StringComparison.Ordinal))
+            {
+                return "gtk";
+            }
+
+            if (className == "#32770")
+            {
+                return "dialog";
+            }
+
+            if (className == "ApplicationFrameWindow"
+                || className == "Windows.UI.Core.CoreWindow")
+            {
+                return "uwp";
+            }
+
+            return "win32";
+        }
+
+        public static bool IsBackgroundClickUnsupported(string className)
+        {
+            if (String.IsNullOrEmpty(className))
+            {
+                return false;
+            }
+
+            return className.StartsWith("Chrome_WidgetWin", StringComparison.OrdinalIgnoreCase)
+                   || className.StartsWith("HwndWrapper", StringComparison.Ordinal)
+                   || className == "TkTopLevel"
+                   || className.StartsWith("TkTopLevel.", StringComparison.Ordinal)
+                   || className.StartsWith("gdkWindow", StringComparison.Ordinal)
+                   || className.StartsWith("gdkSurface", StringComparison.Ordinal);
+        }
+
+        public static bool IsBackgroundTextUnsupported(string className)
+        {
+            if (String.IsNullOrEmpty(className))
+            {
+                return false;
+            }
+
+            return className.StartsWith("Chrome_WidgetWin", StringComparison.OrdinalIgnoreCase)
+                   || className.StartsWith("HwndWrapper", StringComparison.Ordinal)
+                   || className == "TkTopLevel"
+                   || className.StartsWith("TkTopLevel.", StringComparison.Ordinal);
+        }
+
+        public static string GetBackgroundSupport(string className, bool click)
+        {
+            if (String.IsNullOrEmpty(className))
+            {
+                return "unknown";
+            }
+
+            var unsupported = click
+                ? IsBackgroundClickUnsupported(className)
+                : IsBackgroundTextUnsupported(className);
+            return unsupported ? "unsupported" : "supported";
         }
     }
 }

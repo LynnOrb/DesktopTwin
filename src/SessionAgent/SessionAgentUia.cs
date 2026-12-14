@@ -194,24 +194,14 @@ namespace DesktopTwinSessionAgent
         {
             var builder = new System.Text.StringBuilder(256);
             DesktopNative.GetClassName(hwnd, builder, builder.Capacity);
-            var className = builder.ToString();
-            return className.StartsWith("Chrome_WidgetWin", StringComparison.OrdinalIgnoreCase)
-                   || className.StartsWith("HwndWrapper", StringComparison.Ordinal)
-                   || className == "TkTopLevel"
-                   || className.StartsWith("TkTopLevel.", StringComparison.Ordinal);
+            return SessionAgentWindowTraits.IsBackgroundTextUnsupported(builder.ToString());
         }
 
         private static bool BackgroundClickWouldBeDropped(IntPtr hwnd)
         {
             var builder = new System.Text.StringBuilder(256);
             DesktopNative.GetClassName(hwnd, builder, builder.Capacity);
-            var className = builder.ToString();
-            return className.StartsWith("Chrome_WidgetWin", StringComparison.OrdinalIgnoreCase)
-                   || className.StartsWith("HwndWrapper", StringComparison.Ordinal)
-                   || className == "TkTopLevel"
-                   || className.StartsWith("TkTopLevel.", StringComparison.Ordinal)
-                   || className.StartsWith("gdkWindow", StringComparison.Ordinal)
-                   || className.StartsWith("gdkSurface", StringComparison.Ordinal);
+            return SessionAgentWindowTraits.IsBackgroundClickUnsupported(builder.ToString());
         }
 
         private static int GetTopLevelWindowHandle(AutomationElement element)

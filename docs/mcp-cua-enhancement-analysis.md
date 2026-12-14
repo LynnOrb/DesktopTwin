@@ -362,9 +362,9 @@ DesktopTwin 是**桌面输入隔离**，不是文件/网络沙箱。子会话仍
 
 | 做法 | 我们现状 | 建议 |
 | --- | --- | --- |
-| `inspect_window` 方法顾问：先判断窗口类型（Win32/WPF/Chromium/sparse/game/elevated），再告诉 Agent 用 UIA 还是截图 | `observe` 返回窗口、UIA 和截图，但不给“该用哪种方法”的结论 | 在 `observe`/`window_list` 结果里增加 `appKind` 和 `recommended` 字段，不新增工具 |
+| `inspect_window` 方法顾问：先判断窗口类型（Win32/WPF/Chromium/sparse/game/elevated），再告诉 Agent 用 UIA 还是截图 | 已落地：`observe`/`window_list` 返回 `appKind` 和 `backgroundDelivery`，不新增工具；不提供单一 `recommended` 结论，避免与实际投递结果矛盾 |
 | 弹窗/对话框作为独立窗口：`find_elements` 同时读取窗口的 popups，模态对话框未处理时拒绝后台动作 | 目前只靠窗口列表；模态对话框容易被忽略，后台消息还可能绕过它 | `observe` 增加 `popups`；检测到模态对话框时拒绝该窗口的后台动作并提示 |
-| `controllable` 标记：`list_windows` 直接标出 UIPI 不可控窗口 | 我们只在动作失败时返回 `access_denied` | `window_list` 返回 `controllable`（按完整性级别判断），让客户端提前规避 |
+| `controllable` 标记：`list_windows` 直接标出 UIPI 不可控窗口 | 已落地：`window_list`/`observe` 返回 `controllable`（`yes`/`no`/`unknown`），按代理与目标进程的完整性级别判断 | 客户端可在动作前规避 UIPI 不可控窗口 |
 | `allow_focus_change` 策略：默认不改焦点；提供方意外抢焦点时恢复原窗口并报告违规 | 有 `ensureForeground`/`focusFirst`，但没有“抢焦点后恢复并报告”的语义 | `act` 记录焦点违规；默认保持不改焦点，只有显式允许才切换 |
 | 每类应用的操作指南 | 文档按工具分组，没有按应用类型给路径 | 在工具描述或随附 skill 中给出 Win32/Chromium/game 的推荐路径 |
 | 持久浏览器会话 + CLI | 已有 `browser_launch/list/close`、`browsers.json`、端口/profile 管理 | 保持；不引入 Playwright 依赖，也不接管客户端 CDP |
@@ -422,7 +422,7 @@ DesktopTwin 是**桌面输入隔离**，不是文件/网络沙箱。子会话仍
 | **P0** | ok-use | 弹窗/模态对话框 `popups` + 后台动作阻断 | 模态框未处理时后台消息可能绕过它，属于正确性和安全问题 |
 | **P1** | cua-driver | `capture_id` 式帧绑定：会话/目标/几何/代次 + `capture_*` 错误码 | 比现有 `frameId` 更严格，避免旧帧或跨会话误用 |
 | **P1** | cua-driver | `effect` 与 `verify_state` 分离：动作事实 vs 后置条件 | 让“已发送”和“已达成目标”不再混在一个字段里 |
-| **P1** | ok-use | `controllable` 标记、`appKind`/`recommended` 方法顾问 | 客户端可提前规避 UIPI 窗口，并选对 UIA/截图路径 |
+| **P1** | ok-use | `controllable` 标记、`appKind`、`backgroundDelivery`（已落地 2026-12-14） | 客户端可提前规避 UIPI 窗口，并选对 UIA/截图/前台路径 |
 | **P1** | cua-driver | Agent 版本目录 + junction 原子升级/回滚 | 避免覆盖运行中的 Agent，升级失败可回滚 |
 | **P1** | cua-driver | 权限模式 + 能力清单（`standard`/`bounded`/`unrestricted`） | 为后续只读/白名单提供清晰模型，而不是零散开关 |
 | **P2** | ok-use | 焦点违规恢复与报告、随 MCP 提供的 usage skill | 提升“不抢焦点”的可验证性和客户端上手速度 |
@@ -433,4 +433,4 @@ DesktopTwin 是**桌面输入隔离**，不是文件/网络沙箱。子会话仍
 
 结论：**P0 集中在正确性（投递能力、命中、歧义窗口、动作语义、弹窗）**；P1 是协议和部署的结构性改进；P2 是体验与运维；P3 明确不做。
 
-已落地（2026-12-14）：命中测试（点击/拖拽/滚动）、后台静默丢弃拒绝、`ambiguous_window_target`、`popups`/`blocked_by_modal_dialog`、错误 `hint`/`next_call`；`effect` 改为 `confirmed/partial/unverifiable/suspected_noop/refused` 并新增 `verification`；`delivery` 默认 `foreground`、显式 `background`、失败不回退；Agent API 升至 6。
+已落地（2026-12-14）：命中测试（点击/拖拽/滚动）、后台静默丢弃拒绝、`ambiguous_window_target`、`popups`/`blocked_by_modal_dialog`、错误 `hint`/`next_call`；`effect` 改为 `confirmed/partial/unverifiable/suspected_noop/refused` 并新增 `verification`；`delivery` 默认 `foreground`、显式 `background`、失败不回退；Agent API 升至 6；`window_list`/`observe` 增加 `controllable`、`appKind`、`backgroundDelivery`。

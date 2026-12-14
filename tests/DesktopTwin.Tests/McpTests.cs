@@ -1757,6 +1757,48 @@ public sealed class McpProtocolHandlerTests
     }
 
     [Fact]
+    public async Task window_list透传可控制性与后台投递字段()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_window_list"] = JsonSerializer.SerializeToElement(new
+        {
+            windows = new object[]
+            {
+                new
+                {
+                    windowId = 10,
+                    processId = 123,
+                    title = "Chat",
+                    className = "Chrome_WidgetWin_1",
+                    visible = true,
+                    appKind = "chromium",
+                    controllable = "no",
+                    backgroundDelivery = new
+                    {
+                        click = "unsupported",
+                        text = "unsupported"
+                    },
+                    bounds = new { left = 0, top = 0, width = 800, height = 600 }
+                }
+            },
+            count = 1
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_window_list","arguments":{}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var payload = GetToolPayloadFromResponse(response!);
+        var window = payload["windows"]![0]!;
+        Assert.Equal("chromium", window["appKind"]!.GetValue<string>());
+        Assert.Equal("no", window["controllable"]!.GetValue<string>());
+        Assert.Equal("unsupported", window["backgroundDelivery"]!["click"]!.GetValue<string>());
+        Assert.Equal("unsupported", window["backgroundDelivery"]!["text"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task wait进程查询失败时不会误判已退出()
     {
         var bridge = new RecordingBridge { FailureCode = "agent_timeout" };
