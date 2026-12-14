@@ -213,23 +213,23 @@ internal sealed partial class McpProtocolHandler
     {
         if (before is null)
         {
-            return "dispatched";
+            return "unverifiable";
         }
 
         var after = await TryReadActFocusAsync(pipeName, cancellationToken)
             .ConfigureAwait(false);
         if (after.State is null)
         {
-            return "unverified";
+            return "unverifiable";
         }
 
         if (after.State.ForegroundWindowId != before.ForegroundWindowId
             || after.State.ElementId != before.ElementId)
         {
-            return "verified";
+            return "confirmed";
         }
 
-        return "dispatched";
+        return "unverifiable";
     }
 
     private async Task<string> VerifyTypeElementAsync(
@@ -248,8 +248,8 @@ internal sealed partial class McpProtocolHandler
                 requireChange,
                 cancellationToken)
             .ConfigureAwait(false)
-            ? "verified"
-            : "unverified";
+            ? "confirmed"
+            : "unverifiable";
     }
 
     private async Task<bool> WaitForElementTextAsync(
@@ -296,14 +296,14 @@ internal sealed partial class McpProtocolHandler
     {
         if (before is null)
         {
-            return "dispatched";
+            return "unverifiable";
         }
 
         if (expectedText is not null)
         {
             if (string.IsNullOrEmpty(expectedText))
             {
-                return "dispatched";
+                return "unverifiable";
             }
 
             if (before.ElementId is { } elementId)
@@ -316,25 +316,25 @@ internal sealed partial class McpProtocolHandler
                         requireChange: true,
                         cancellationToken)
                     .ConfigureAwait(false)
-                    ? "verified"
-                    : "unverified";
+                    ? "confirmed"
+                    : "unverifiable";
             }
 
-            return "dispatched";
+            return "unverifiable";
         }
 
         var after = await TryReadActFocusAsync(pipeName, cancellationToken)
             .ConfigureAwait(false);
         if (after.State is null)
         {
-            return "unverified";
+            return "unverifiable";
         }
 
         if (before.Value is not null && after.State.Value is not null)
         {
             return string.Equals(before.Value, after.State.Value, StringComparison.Ordinal)
-                ? "unverified"
-                : "verified";
+                ? "unverifiable"
+                : "confirmed";
         }
 
         var focusChanged = after.State.ForegroundWindowId != before.ForegroundWindowId
@@ -343,7 +343,7 @@ internal sealed partial class McpProtocolHandler
                                before.Name,
                                after.State.Name,
                                StringComparison.Ordinal);
-        return focusChanged ? "verified" : "dispatched";
+        return focusChanged ? "confirmed" : "unverifiable";
     }
 
     private static bool ContainsExpectedText(string actual, string expected)

@@ -1091,7 +1091,12 @@ public sealed class McpProtocolHandlerTests
 
         Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
         var payload = JsonNode.Parse(response["result"]!["content"]![0]!["text"]!.GetValue<string>())!;
-        Assert.Equal("verified", payload["steps"]![0]!["effect"]!.GetValue<string>());
+        Assert.Equal("confirmed", payload["steps"]![0]!["effect"]!.GetValue<string>());
+        Assert.Equal("uia", payload["steps"]![0]!["route"]!.GetValue<string>());
+        Assert.Equal("satisfied", payload["steps"]![0]!["verification"]!["status"]!.GetValue<string>());
+        Assert.Contains(
+            "value_readback",
+            payload["steps"]![0]!["verification"]!["checks"]!.AsArray().Select(item => item!.GetValue<string>()));
         Assert.Equal(
             new[] { "desktop_uia_set_value", "desktop_uia_get_text" },
             bridge.Operations.ToArray());
@@ -1135,7 +1140,7 @@ public sealed class McpProtocolHandlerTests
         var bridge = new RecordingBridge();
         bridge.Results["desktop_get_info"] = JsonSerializer.SerializeToElement(new
         {
-            apiVersion = 5,
+            apiVersion = 6,
             sessionId = 3,
             foregroundWindowId = 10
         });
@@ -1160,7 +1165,7 @@ public sealed class McpProtocolHandlerTests
         Assert.True(payload["session"]!["connected"]!.GetValue<bool>());
         Assert.True(payload["agentAvailable"]!.GetValue<bool>());
         Assert.True(payload["agentCompatible"]!.GetValue<bool>());
-        Assert.Equal(5, payload["requiredAgentApiVersion"]!.GetValue<int>());
+        Assert.Equal(6, payload["requiredAgentApiVersion"]!.GetValue<int>());
     }
 
     [Fact]
@@ -1426,8 +1431,8 @@ public sealed class McpProtocolHandlerTests
 
         Assert.True(response!["result"]!["isError"]!.GetValue<bool>());
         var payload = response["result"]!["structuredContent"]!;
-        Assert.Equal("step_unverified", payload["errorCode"]!.GetValue<string>());
-        Assert.Equal("unverified", payload["steps"]![0]!["effect"]!.GetValue<string>());
+        Assert.Equal("step_unverifiable", payload["errorCode"]!.GetValue<string>());
+        Assert.Equal("unverifiable", payload["steps"]![0]!["effect"]!.GetValue<string>());
     }
 
     [Fact]
@@ -1616,6 +1621,49 @@ public sealed class McpProtocolHandlerTests
         var arguments = bridge.ArgumentsByOperation["desktop_mouse_click"];
         Assert.Equal(42, arguments.GetProperty("windowId").GetInt64());
         Assert.Equal("background", arguments.GetProperty("delivery").GetString());
+        var payload = GetToolPayloadFromResponse(response!);
+        Assert.Equal("postmessage", payload["steps"]![0]!["route"]!.GetValue<string>());
+        Assert.Equal("unverifiable", payload["steps"]![0]!["effect"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task act默认前台并返回sendinput路线()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_keyboard_type"] = JsonSerializer.SerializeToElement(new
+        {
+            length = 2,
+            mode = "unicode"
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_act","arguments":{"steps":[{"action":"type","text":"ok"}]}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var arguments = bridge.ArgumentsByOperation["desktop_keyboard_type"];
+        Assert.Equal("foreground", arguments.GetProperty("delivery").GetString());
+        var payload = GetToolPayloadFromResponse(response!);
+        Assert.Equal("sendinput", payload["steps"]![0]!["route"]!.GetValue<string>());
+        var checks = payload["steps"]![0]!["verification"]!["checks"]!.AsArray()
+            .Select(item => item!.GetValue<string>())
+            .ToArray();
+        Assert.Contains("focus_change", checks);
+    }
+
+    [Fact]
+    public async Task act拒绝已删除的auto_delivery()
+    {
+        var handler = new McpProtocolHandler(new RecordingBridge(), () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_act","arguments":{"delivery":"auto","steps":[{"action":"click","elementId":5}]}}}
+            """), CancellationToken.None);
+
+        Assert.NotNull(response!["error"]);
+        Assert.Contains(
+            "delivery",
+            response["error"]!["message"]!.GetValue<string>());
     }
 
     [Fact]
@@ -1768,7 +1816,7 @@ public sealed class McpProtocolHandlerTests
         Assert.Equal("background", arguments.GetProperty("delivery").GetString());
         var payload = GetToolPayloadFromResponse(response!);
         Assert.Equal("background", payload["steps"]![0]!["delivery"]!.GetValue<string>());
-        Assert.Equal("dispatched", payload["steps"]![0]!["effect"]!.GetValue<string>());
+        Assert.Equal("unverifiable", payload["steps"]![0]!["effect"]!.GetValue<string>());
         Assert.DoesNotContain("desktop_get_focus_state", bridge.Operations);
         Assert.DoesNotContain("desktop_window_focus", bridge.Operations);
     }
@@ -1935,7 +1983,7 @@ public sealed class McpProtocolHandlerTests
         var arguments = bridge.ArgumentsByOperation["desktop_keyboard_type"];
         Assert.Equal("background", arguments.GetProperty("delivery").GetString());
         var payload = GetToolPayloadFromResponse(response!);
-        Assert.Equal("verified", payload["steps"]![0]!["effect"]!.GetValue<string>());
+        Assert.Equal("confirmed", payload["steps"]![0]!["effect"]!.GetValue<string>());
     }
 
     [Fact]
@@ -2754,7 +2802,7 @@ public sealed class McpProtocolHandlerTests
         Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
         var payload = GetToolPayloadFromResponse(response);
         var step = payload["steps"]![0]!;
-        Assert.Equal("verified", step["effect"]!.GetValue<string>());
+        Assert.Equal("confirmed", step["effect"]!.GetValue<string>());
         Assert.Equal(
             new[] { "toggleState" },
             step["evidence"]!["element"]!["changed"]!.AsArray()

@@ -50,7 +50,7 @@
 
 - 位置：`src/DesktopTwin/Services/McpProtocolHandler.cs`（`TryGetWindowClientBounds` 的 `clientBounds ?? bounds`）
 - 问题：旧代理不返回 `clientBounds` 时会退回窗口外框，按客户区裁剪的截图会把标题栏和边框算进去。
-- 影响：只影响未升级的旧代理；当前要求 `ApiVersion >= 5`。
+- 影响：只影响未升级的旧代理；当前要求 `ApiVersion >= 6`。
 - 建议：把 `clientBounds` 作为必需字段，或按代理版本拒绝。
 - 状态：延后（旧版本场景）。
 

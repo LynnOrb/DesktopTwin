@@ -394,9 +394,9 @@ DesktopTwin 是**桌面输入隔离**，不是文件/网络沙箱。子会话仍
 
 | 模块/文档 | 做法 | 对我们的启发 |
 | --- | --- | --- |
-| `platform-windows/src/input/delivery.rs` | 按“窗口类 + 事件类型”维护一张**后台投递静默丢弃矩阵**：Chromium/Electron、WPF、Tk、GTK、VCL 等对 PostMessage 的点击/按键/滚轮会返回成功但实际丢弃。命中时返回结构化 `background_unavailable` / `background_occluded` / `background_uipi_blocked`，而不是假装成功 | 我们的 `delivery=background` 目前主要靠回读和 `warning`；应增加同类检测，在派发前返回明确错误，避免“成功但没生效” |
-| 同上 | `delivery_mode` 只有 `background`（默认）和 `foreground`，删除了会静默抢焦点的 `auto` 回退；`foreground` 结束后恢复原前台 | 我们的 `auto` 可能在用户不知情时抢焦点；建议收紧为“后台优先，失败时明确报错，前台需显式选择” |
-| `docs/action-result-contract.md` | `effect` 细分为 `confirmed/partial/unverifiable/suspected_noop/refused`，并带 `route`、`delivery.mode`、`evidence[]`、`hint`、`next_call`、`escalation`；只有 `confirmed` 才允许成功标记；`verify_state` 独立于动作结果 | 我们的 `effect` 只有 `verified/unverified/dispatched/unknown/failed`；建议补充 `suspected_noop`/`refused`，并增加 `next_call` 和升级建议 |
+| `platform-windows/src/input/delivery.rs` | 按“窗口类 + 事件类型”维护一张**后台投递静默丢弃矩阵**：Chromium/Electron、WPF、Tk、GTK、VCL 等对 PostMessage 的点击/按键/滚轮会返回成功但实际丢弃。命中时返回结构化 `background_unavailable` / `background_occluded` / `background_uipi_blocked`，而不是假装成功 | 已增加同类检测：命中不支持后台投递的窗口类时返回 `background_unavailable`/`background_occluded`，不再“成功但没生效” |
+| 同上 | `delivery_mode` 只有 `background`（默认）和 `foreground`，删除了会静默抢焦点的 `auto` 回退；`foreground` 结束后恢复原前台 | 已删除 `auto`：`delivery` 只有 `background`/`foreground`，默认 `foreground`；显式 `background` 失败时返回明确错误，不回退前台 |
+| `docs/action-result-contract.md` | `effect` 细分为 `confirmed/partial/unverifiable/suspected_noop/refused`，并带 `route`、`delivery.mode`、`evidence[]`、`hint`、`next_call`、`escalation`；只有 `confirmed` 才允许成功标记；`verify_state` 独立于动作结果 | 已改为 `confirmed/partial/unverifiable/suspected_noop/refused`，新增 `route`、`verification`、`hint`、`next_call`；`failed` 不再作为 effect |
 | 同上 | 窗口目标解析：只给 PID 时，仅当该进程只有一个可用顶层窗口才自动绑定；多个窗口返回 `ambiguous_window_target` 和候选列表 | 我们默认回退到前台窗口，容易操作错窗口；建议多窗口时拒绝并给候选 |
 | `platform-windows/src/capture_admission.rs` | `capture_id` 绑定会话、目标窗口、编码尺寸和原生尺寸；派发前重新校验，失败返回 `capture_target_mismatch`/`capture_frame_mismatch`/`capture_coordinate_invalid`/`capture_generation_mismatch`/`capture_not_found` | 我们的 `frameId` 已有窗口/几何校验；建议补充会话/代次绑定和更细的错误码，并在每个事件前复核 |
 | `docs/action-support.md` | 按应用/框架记录“后台可投递 / 精确拒绝”矩阵，并要求 fixture 证据（焦点、z-order、光标、输入泄漏） | 我们的兼容性表可以升级为“预期结果 + 错误码”，测试也按这个矩阵跑 |
@@ -433,5 +433,4 @@ DesktopTwin 是**桌面输入隔离**，不是文件/网络沙箱。子会话仍
 
 结论：**P0 集中在正确性（投递能力、命中、歧义窗口、动作语义、弹窗）**；P1 是协议和部署的结构性改进；P2 是体验与运维；P3 明确不做。
 
-已落地（2026-12-14）：命中测试（点击/拖拽/滚动）、后台静默丢弃拒绝、mbiguous_window_target、popups/locked_by_modal_dialog、错误 hint/
-ext_call。effect 细分（suspected_noop/efused）尚未改，避免破坏现有客户端语义。
+已落地（2026-12-14）：命中测试（点击/拖拽/滚动）、后台静默丢弃拒绝、`ambiguous_window_target`、`popups`/`blocked_by_modal_dialog`、错误 `hint`/`next_call`；`effect` 改为 `confirmed/partial/unverifiable/suspected_noop/refused` 并新增 `verification`；`delivery` 默认 `foreground`、显式 `background`、失败不回退；Agent API 升至 6。

@@ -47,12 +47,12 @@ internal sealed partial class McpProtocolHandler
             }
         }
 
-        var delivery = ReadString(arguments["delivery"])?.ToLowerInvariant() ?? "auto";
-        if (delivery is not ("auto" or "background" or "foreground"))
+        var delivery = ReadString(arguments["delivery"])?.ToLowerInvariant() ?? "foreground";
+        if (delivery is not ("background" or "foreground"))
         {
             return Result(id, ToolError(
                 "invalid_arguments",
-                "delivery 必须是 auto、background 或 foreground。"));
+                "delivery 必须是 background 或 foreground。"));
         }
 
         var hasBackgroundAction = steps
@@ -271,11 +271,11 @@ internal sealed partial class McpProtocolHandler
             }
 
             var stepDelivery = ReadString(step["delivery"])?.ToLowerInvariant() ?? delivery;
-            if (stepDelivery is not ("auto" or "background" or "foreground"))
+            if (stepDelivery is not ("background" or "foreground"))
             {
                 return Result(id, ToolError(
                     "invalid_arguments",
-                    $"第 {index} 个动作：delivery 必须是 auto、background 或 foreground。"));
+                    $"第 {index} 个动作：delivery 必须是 background 或 foreground。"));
             }
 
             var stepEvidence = ReadString(step["evidence"])?.ToLowerInvariant() ?? evidenceMode;
@@ -296,7 +296,7 @@ internal sealed partial class McpProtocolHandler
                         ["index"] = index,
                         ["action"] = action,
                         ["ok"] = false,
-                        ["effect"] = "failed",
+                        ["effect"] = "refused",
                         ["error"] = coordinateError
                     });
                     return Result(id, BuildCompositeResult(
@@ -329,7 +329,7 @@ internal sealed partial class McpProtocolHandler
                     ["index"] = index,
                     ["action"] = action,
                     ["ok"] = false,
-                    ["effect"] = "failed",
+                    ["effect"] = "refused",
                     ["error"] = inline.ErrorMessage,
                     ["candidates"] = inline.Candidates?.DeepClone()
                 });
@@ -417,7 +417,7 @@ internal sealed partial class McpProtocolHandler
                 }
             }
 
-            if (stepArguments is not null && stepDelivery != "auto")
+            if (stepArguments is not null)
             {
                 stepArguments["delivery"] = stepDelivery;
             }
@@ -471,7 +471,7 @@ internal sealed partial class McpProtocolHandler
                         ["index"] = index,
                         ["action"] = action,
                         ["ok"] = false,
-                        ["effect"] = "failed",
+                        ["effect"] = "refused",
                         ["error"] = guard.Error
                     });
                     return Result(id, BuildCompositeResult(
@@ -610,7 +610,13 @@ internal sealed partial class McpProtocolHandler
                 {
                     entry["warning"] = stepWarning;
                 }
-                entry["effect"] = "dispatched";
+                entry["effect"] = "unverifiable";
+                if (ResolveRoute(operation!, step, stepDelivery, entry["result"] as JsonObject)
+                    is { } route)
+                {
+                    entry["route"] = route;
+                }
+
                 if (verifyWarning is not null)
                 {
                     entry["verifyWarning"] = verifyWarning;
@@ -737,7 +743,7 @@ internal sealed partial class McpProtocolHandler
 
                     entry["evidence"] = evidence;
 
-                    var effectText = ReadNullableString(entry["effect"]) ?? "dispatched";
+                    var effectText = ReadNullableString(entry["effect"]) ?? "unverifiable";
                     var elementEvidence = evidence["element"] as JsonObject;
                     var visualEvidence = evidence["visual"] as JsonObject;
                     var elementVerified = elementEvidence?["verified"] is JsonValue elementVerifiedValue
@@ -753,27 +759,65 @@ internal sealed partial class McpProtocolHandler
                                           && visualAvailableValue.TryGetValue<bool>(out var visualAvailableFlag)
                                           && visualAvailableFlag;
                     if ((elementVerified || visualVerified)
-                        && effectText is "dispatched" or "unverified" or "unknown")
+                        && effectText is "unverifiable" or "suspected_noop")
                     {
-                        entry["effect"] = "verified";
+                        entry["effect"] = "confirmed";
                     }
                     else if (!elementVerified
                              && !visualVerified
                              && (elementAvailable || visualAvailable)
-                             && effectText is "dispatched" or "unverified")
+                             && effectText is "unverifiable")
                     {
-                        entry["effect"] = "unknown";
+                        entry["effect"] = "suspected_noop";
                         entry["unknownReason"] =
                             "动作已发送，但目标状态和局部画面都没有变化；结果可能发生在采样范围之外。";
                     }
                 }
 
-                if (verifyMode == "strict"
-                    && ReadNullableString(entry["effect"]) is "unverified" or "unknown")
+                if (verifyMode != "none")
                 {
-                    var unknown = string.Equals(
+                    var checks = new JsonArray();
+                    if (string.Equals(action, "set_value", StringComparison.Ordinal)
+                        || (string.Equals(action, "type", StringComparison.Ordinal)
+                            && typeElementId is not null))
+                    {
+                        checks.Add("value_readback");
+                    }
+
+                    if (string.Equals(action, "click", StringComparison.Ordinal)
+                        || keyboardStep)
+                    {
+                        checks.Add("focus_change");
+                    }
+
+                    if (evidence?["element"] is not null)
+                    {
+                        checks.Add("element_state");
+                    }
+
+                    if (evidence?["visual"] is not null)
+                    {
+                        checks.Add("visual_diff");
+                    }
+
+                    entry["verification"] = new JsonObject
+                    {
+                        ["status"] = ReadNullableString(entry["effect"]) switch
+                        {
+                            "confirmed" => "satisfied",
+                            "suspected_noop" => "unsatisfied",
+                            _ => "unknown"
+                        },
+                        ["checks"] = checks
+                    };
+                }
+
+                if (verifyMode == "strict"
+                    && ReadNullableString(entry["effect"]) is "unverifiable" or "suspected_noop")
+                {
+                    var suspected = string.Equals(
                         ReadNullableString(entry["effect"]),
-                        "unknown",
+                        "suspected_noop",
                         StringComparison.Ordinal);
                     stepResults.Add(entry);
                     return Result(id, BuildCompositeResult(
@@ -781,16 +825,16 @@ internal sealed partial class McpProtocolHandler
                         {
                             ["steps"] = stepResults,
                             ["failedStep"] = index,
-                            ["errorCode"] = unknown ? "step_unknown" : "step_unverified"
+                            ["errorCode"] = suspected ? "step_suspected_noop" : "step_unverifiable"
                         },
                         null,
                         null,
                         0,
                         0,
                         isError: true,
-                        errorText: unknown
-                            ? $"step_unknown: 第 {index} 个动作结果不确定。"
-                            : $"step_unverified: 第 {index} 个动作未能验证为生效。"));
+                        errorText: suspected
+                            ? $"step_suspected_noop: 第 {index} 个动作已发送，但目标状态没有变化。"
+                            : $"step_unverifiable: 第 {index} 个动作未能验证为生效。"));
                 }
 
                 if (knownWindows is not null
@@ -903,6 +947,56 @@ internal sealed partial class McpProtocolHandler
     }
 
 
+    private static string? ResolveRoute(
+        string operation,
+        JsonObject step,
+        string delivery,
+        JsonObject? result)
+    {
+        switch (operation)
+        {
+            case "desktop_uia_invoke":
+            case "desktop_uia_set_value":
+                return "uia";
+
+            case "desktop_keyboard_type":
+            {
+                if (string.Equals(delivery, "background", StringComparison.Ordinal))
+                {
+                    return "uia";
+                }
+
+                var mode = ReadNullableString(result?["mode"])
+                           ?? ReadNullableString(step["mode"]);
+                return mode switch
+                {
+                    "uia" => "uia",
+                    "clipboard" => "clipboard",
+                    _ => "sendinput"
+                };
+            }
+
+            case "desktop_mouse_click":
+                return string.Equals(delivery, "background", StringComparison.Ordinal)
+                    ? "postmessage"
+                    : "sendinput";
+
+            case "desktop_mouse_move":
+            case "desktop_mouse_drag":
+            case "desktop_mouse_scroll":
+            case "desktop_mouse_button":
+            case "desktop_keyboard_key":
+            case "desktop_keyboard_hotkey":
+                return "sendinput";
+
+            case "desktop_window_focus":
+                return "win32";
+
+            default:
+                return null;
+        }
+    }
+
     private async Task<string> VerifySetValueAsync(
         string pipeName,
         JsonObject step,
@@ -911,7 +1005,7 @@ internal sealed partial class McpProtocolHandler
         if (ReadInteger(step["elementId"]) is not { } elementId
             || ReadNullableString(step["text"]) is not { } expected)
         {
-            return "dispatched";
+            return "unverifiable";
         }
 
         var verification = await ExecuteAgentAsync(
@@ -926,7 +1020,7 @@ internal sealed partial class McpProtocolHandler
             .ConfigureAwait(false);
         if (!verification.Ok)
         {
-            return "unverified";
+            return "unverifiable";
         }
 
         var verificationNode = JsonNode.Parse(verification.Result.GetRawText());
@@ -934,8 +1028,8 @@ internal sealed partial class McpProtocolHandler
             ? ReadNullableString(verificationObject["text"])
             : null;
         return string.Equals(actual, expected, StringComparison.Ordinal)
-            ? "verified"
-            : "unverified";
+            ? "confirmed"
+            : "unverifiable";
     }
 
     private async Task<JsonObject?> FindOwnedVisibleWindowAsync(

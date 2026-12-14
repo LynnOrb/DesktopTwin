@@ -38,7 +38,7 @@ internal sealed partial class McpProtocolHandler
         WriteIndented = true
     };
 
-    internal const int RequiredAgentApiVersion = 5;
+    internal const int RequiredAgentApiVersion = 6;
 
     private readonly object _snapshotLock = new();
     private readonly Dictionary<string, SnapshotState> _snapshots = new(StringComparer.Ordinal);
@@ -1043,6 +1043,11 @@ internal sealed partial class McpProtocolHandler
             or "frame_window_gone"
             or "frame_window_mismatch"
             or "focus_lost"
+            or "window_offscreen"
+            or "background_occluded"
+            or "click_obscured"
+            or "drag_obscured"
+            or "scroll_obscured"
             or "invalid_coordinates"
             or "element_not_found"
             or "screenshot_failed";
@@ -1058,11 +1063,20 @@ internal sealed partial class McpProtocolHandler
             "background_unavailable" => (
                 "改用 delivery=foreground，或在支持 ValuePattern 的元素上使用 UIA。",
                 (JsonObject?)null),
+            "background_occluded" => (
+                "目标窗口被其他窗口遮挡；改用 delivery=foreground 或先前置目标窗口。",
+                (JsonObject?)null),
+            "background_not_supported" => (
+                "该动作没有后台实现；改用 delivery=foreground，或改用 UIA 元素操作。",
+                (JsonObject?)null),
             "click_obscured" or "drag_obscured" or "scroll_obscured" => (
                 "先聚焦目标窗口，或改用后台点击/滚动。",
                 (JsonObject?)null),
+            "blocked_by_modal_dialog" => (
+                "先处理目标窗口的模态对话框，再重试；details.dialog 给出对话框信息。",
+                (JsonObject?)null),
             "frame_stale" or "frame_expired" or "frame_window_gone"
-                or "frame_unverifiable" => (
+                or "frame_unverifiable" or "snapshot_expired" => (
                 "重新 observe 或截图后再操作。",
                 new JsonObject
                 {
@@ -1075,6 +1089,38 @@ internal sealed partial class McpProtocolHandler
             "focus_lost" => (
                 "先调用 desktop_window_focus 激活目标窗口。",
                 (JsonObject?)null),
+            "window_offscreen" => (
+                "先 desktop_window_focus，或设置 ensureVisible=true 把窗口移回可见区域。",
+                (JsonObject?)null),
+            "element_not_found" => (
+                "元素可能已失效；重新 observe 获取新的 elementId。",
+                new JsonObject
+                {
+                    ["tool"] = "desktop_observe",
+                    ["arguments"] = new JsonObject()
+                }),
+            "step_unverifiable" or "step_suspected_noop"
+                or "procedure_step_unverifiable" or "procedure_step_suspected_noop" => (
+                "先用 desktop_observe 确认当前状态，再决定是否重试该步骤。",
+                new JsonObject
+                {
+                    ["tool"] = "desktop_observe",
+                    ["arguments"] = new JsonObject()
+                }),
+            "agent_unavailable" or "agent_timeout" or "uia_timeout" or "uia_busy" => (
+                "调用 desktop_doctor 检查代理状态；代理不可用时先重新部署。",
+                new JsonObject
+                {
+                    ["tool"] = "desktop_doctor",
+                    ["arguments"] = new JsonObject()
+                }),
+            "wait_timeout" => (
+                "放宽 timeoutMs，或检查 condition 是否与当前状态匹配。",
+                new JsonObject
+                {
+                    ["tool"] = "desktop_observe",
+                    ["arguments"] = new JsonObject()
+                }),
             _ => (null, (JsonObject?)null)
         };
         if (hint is not null)

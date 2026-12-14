@@ -163,7 +163,7 @@ try {
         Assert-NotError $act 'desktop_act'
         $actPayload = Payload $act
         foreach ($step in $actPayload.steps) {
-            if ($step.effect -in @('failed', 'unverified')) {
+            if ($step.ok -eq $false) {
                 throw "Step $($step.index) $($step.action) effect=$($step.effect)"
             }
         }

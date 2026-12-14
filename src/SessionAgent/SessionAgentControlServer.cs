@@ -665,7 +665,7 @@ namespace DesktopTwinSessionAgent
     /// </summary>
     internal static class DesktopOperations
     {
-        public const int ApiVersion = 5;
+        public const int ApiVersion = 6;
         private const int MaxClipboardTextCharacters = 1000000;
         private static readonly int InputSize = Marshal.SizeOf(typeof(DesktopNative.Input));
         private static readonly Dictionary<string, int> NamedKeys = BuildNamedKeys();
@@ -1297,7 +1297,7 @@ namespace DesktopTwinSessionAgent
             var clicks = HasValue(args, "clicks") ? GetInt(args, "clicks", 1, 3) : 1;
             var holdMs = HasValue(args, "holdMs") ? GetInt(args, "holdMs", 0, 5000) : 20;
             var flags = GetButtonFlags(button);
-            var delivery = GetString(args, "delivery", false) ?? "auto";
+            var delivery = GetString(args, "delivery", false) ?? "foreground";
             if (String.Equals(delivery, "background", StringComparison.OrdinalIgnoreCase))
             {
                 if (!HasValue(args, "windowId"))
@@ -1597,7 +1597,7 @@ namespace DesktopTwinSessionAgent
             var elementId = HasValue(args, "elementId")
                 ? GetInt(args, "elementId", 1, Int32.MaxValue)
                 : -1;
-            var delivery = GetString(args, "delivery", false) ?? "auto";
+            var delivery = GetString(args, "delivery", false) ?? "foreground";
 
             if (String.Equals(delivery, "background", StringComparison.OrdinalIgnoreCase))
             {

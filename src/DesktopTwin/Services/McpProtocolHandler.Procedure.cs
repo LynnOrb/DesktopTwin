@@ -455,16 +455,16 @@ internal sealed partial class McpProtocolHandler
                 }
 
                 if (stopOnUnverified
-                    && effect is "unverified" or "unknown")
+                    && effect is "unverifiable" or "suspected_noop")
                 {
-                    var unknown = string.Equals(effect, "unknown", StringComparison.Ordinal);
+                    var suspected = string.Equals(effect, "suspected_noop", StringComparison.Ordinal);
                     return ProcedureRunFailure(
                         id,
                         procedure.Name,
                         stepResults,
                         index,
-                        unknown ? "procedure_step_unknown" : "procedure_step_unverified",
-                        unknown ? "步骤结果不确定。" : "步骤未能验证为生效。",
+                        suspected ? "procedure_step_suspected_noop" : "procedure_step_unverifiable",
+                        suspected ? "步骤已发送，但目标状态没有变化。" : "步骤未能验证为生效。",
                         started.ElapsedMilliseconds);
                 }
 
@@ -1172,15 +1172,11 @@ internal sealed partial class McpProtocolHandler
                     continue;
             }
 
-            // 录制实际生效的 delivery（步骤值优先，其次顶层值），否则回放会退回 auto，
-            // 原本不激活窗口的后台操作可能变成前台操作。
+            // 录制实际生效的 delivery（步骤值优先，其次顶层值，默认 foreground）。
             var effectiveDelivery = ReadString(actStep["delivery"])
-                                    ?? ReadString(arguments["delivery"]);
-            if (!string.IsNullOrWhiteSpace(effectiveDelivery)
-                && !string.Equals(effectiveDelivery, "auto", StringComparison.OrdinalIgnoreCase))
-            {
-                copied["delivery"] = effectiveDelivery;
-            }
+                                    ?? ReadString(arguments["delivery"])
+                                    ?? "foreground";
+            copied["delivery"] = effectiveDelivery;
 
             step.Arguments = copied;
             steps.Add(step);

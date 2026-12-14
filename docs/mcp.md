@@ -81,21 +81,27 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 `delivery=background` 的坐标 `click` 会自动把步骤或顶层的 `windowId` 转发给代理，此时 `x`/`y` 按该窗口的客户区坐标解释；带 `elementId` 的后台点击不受影响。
 
+`delivery` 只有 `background` 和 `foreground`，默认 `foreground`。只有显式传 `background` 才会尝试后台投递；失败时返回 `background_unavailable`，不会自动切前台。`background` 需要 `windowId` 或 `elementId`。UIA 元素操作（`uia_invoke`、`uia_set_value`、`type mode=uia`）不受 delivery 默认值影响。
+
 失败时返回已完成步骤和 `failedStep`。每个成功步骤带 `effect`：
 
 | effect | 含义 |
 | --- | --- |
-| `verified` | 读回值、焦点或前台窗口确实变化 |
-| `unverified` | 动作已发送，但没有观察到预期变化，或读不到验证状态 |
-| `dispatched` | 已发送且无法通用验证；不要当成已确认生效 |
-| `unknown` | 目标状态和局部画面都没有变化，结果可能发生在采样范围之外 |
-| `failed` | 代理明确报错 |
+| `confirmed` | 读回值、焦点或前台窗口确实变化 |
+| `partial` | 只完成了一部分（当前仅保留语义，常规动作不会返回） |
+| `unverifiable` | 动作已发送，但没有观察到预期变化，或读不到验证状态 |
+| `suspected_noop` | 有界状态和局部画面都没有变化，动作很可能没有生效 |
+| `refused` | 没有发送任何输入（参数错误、遮挡、后台不支持、帧不匹配） |
 
-`verify=auto` 时，`set_value` 和带 `elementId` 的 `type` 读回文本；带 `windowId` 的 `type` 比较焦点元素文本；`click` 比较前台窗口和焦点；`key`/`hotkey` 通常只能返回 `dispatched`。`strict` 会把 `unverified`/`unknown` 当失败并停止；`none` 关闭额外读取。
+失败步骤用 `ok=false` 和 `error` 表示，不再使用 `failed` 作为 effect。
+
+成功步骤还带 `route`（实际投递路径）：`uia`、`postmessage`、`sendinput`、`clipboard` 或 `win32`（窗口激活）。`verify` 不为 `none` 时附带 `verification`：`status` 为 `satisfied`/`unsatisfied`/`unknown`，`checks` 列出本次用到的检查（`value_readback`、`focus_change`、`element_state`、`visual_diff`）。`effect` 描述动作事实，`verification` 描述后置条件。
+
+`verify=auto` 时，`set_value` 和带 `elementId` 的 `type` 读回文本；带 `windowId` 的 `type` 比较焦点元素文本；`click` 比较前台窗口和焦点；`key`/`hotkey` 通常只能返回 `unverifiable`。`strict` 会把 `unverifiable`/`suspected_noop` 当失败并停止；`none` 关闭额外读取。
 
 `focusFirst=true`（默认）先激活窗口；键盘步骤前确认目标窗口仍是前台。`ensureForeground=false` 且目标不是前台时返回 `focus_lost`。`settleMs` 轮询到连续两次采样一致。`ensureVisible=true` 会把屏幕外窗口移回可见区域。`snapshotId` 过期会报错，未给 `windowId` 时复用快照窗口。`screenshotAfter=true` 在序列结束后附带截图，支持 `format/quality/maxWidth/maxHeight/maxBytes/includeCursor/zoom/grid/transport/scale`。
 
-`evidence=auto` 对 `click`/`invoke` 读回控件状态，必要时截局部图对比；`full` 对带元素或坐标的 `click`/`invoke`/`scroll` 等收集证据；`none` 关闭。返回 `evidence.element`（前后状态、`changed`、`verified`）和 `evidence.visual`（区域、前后哈希、`changed`、`changedRatio`）。变化时把 `dispatched`/`unverified` 提升为 `verified`；都不变时返回 `unknown` 和 `unknownReason`。`delivery=background` 或 `verify=none` 时默认不收集。
+`evidence=auto` 对 `click`/`invoke` 读回控件状态，必要时截局部图对比；`full` 对带元素或坐标的 `click`/`invoke`/`scroll` 等收集证据；`none` 关闭。返回 `evidence.element`（前后状态、`changed`、`verified`）和 `evidence.visual`（区域、前后哈希、`changed`、`changedRatio`）。变化时把 `unverifiable`/`suspected_noop` 提升为 `confirmed`；都不变时返回 `suspected_noop` 和 `unknownReason`。`delivery=background` 或 `verify=none` 时默认不收集。
 
 `click`/`invoke`/`set_value`/`type` 可以不传 `elementId`，改用 `name`、`automationId`、`className`、`controlType` 加可选 `index`（0 起）现场查找；命中多个时返回 `resolvedElement`，越界返回 `element_index_out_of_range` 和 `candidates`。
 
@@ -108,6 +114,8 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 `desktop_status` 合并会话和代理信息，返回 `session`、`agentAvailable`、`agent`、`agentCompatible`、`requiredAgentApiVersion` 和后台操作摘要。`desktop_doctor` 额外返回 `version`、`agentApiVersion`、`logDirectory`、`metrics`（最近截图/UIA、最近 20 次调用、按工具的 `tools`/`totals` 统计），不修改状态。
 
 工具结果同时写入 `content[type=text]` 和 `structuredContent`；错误结果至少包含 `code`、`message`、`retryable`，并可能带 `hint` 和安全的 `next_call`（例如重新 observe）。
+
+常见可恢复错误：`background_unavailable`/`background_occluded`/`background_not_supported`（改前台或 UIA）、`click_obscured`/`drag_obscured`/`scroll_obscured`（先聚焦）、`blocked_by_modal_dialog`（先处理对话框）、`ambiguous_window_target`（用 processId 或更精确的窗口条件）、`focus_lost`（先 `desktop_window_focus`）、`window_offscreen`（先聚焦或 `ensureVisible`）、`element_not_found`/`snapshot_expired`/`frame_*`（重新 observe）、`wait_timeout`（放宽超时或检查条件）、`agent_unavailable`/`agent_timeout`/`uia_timeout`/`uia_busy`（`desktop_doctor` 检查代理）。
 
 ### 操作录制与回放
 
@@ -138,7 +146,7 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 - `captureText=full`（默认）明文记录文本，支持 `{{参数}}`；`redact` 记录为 `{{text}}`；
 - 默认不判断密码；`redactPasswords=true` 时才读取 UIA `isPassword` 并记录 `{{password}}`；
 - `dryRun=true` 只解析锚点，launch 之后才存在的窗口返回 `deferred=true`；
-- `stopOnUnverified=true`（默认）遇到 `unverified`/`unknown` 停止；
+- `stopOnUnverified=true`（默认）遇到 `unverifiable`/`suspected_noop` 停止；
 - 回放保留步骤的 `delivery`，后台操作仍不抢焦点；
 - 保存到 `%AppData%\DesktopTwin\procedures\<name>.json`；名称限字母、数字、`_`、`-`，最多 64 字符；单文件 1 MiB、最多 200 步；`speed` 范围 0.5–2.0。
 
@@ -230,7 +238,7 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 - 非 ASCII 且无 ValuePattern 返回 `background_not_supported`；
 - 键/热键不支持后台；
 - Chromium/Electron、WPF、Tk、GTK 的后台点击会返回 `background_unavailable`（PostMessage 会被静默丢弃）；Chromium/WPF/Tk 的后台文本同理，请改用 `foreground` 或 UIA；
-- 后台点击通常只能 `dispatched`，后台文本可回读为 `verified`/`unverified`；
+- 后台点击通常只能 `unverifiable`，后台文本可回读为 `confirmed`/`unverifiable`；
 - 最小化窗口仍会尝试，结果带 `warning`；文本通常可写入，点击可能无效；
 - act 使用 `delivery=background` 时 `focusFirst` 默认关闭。
 
