@@ -536,10 +536,17 @@ public sealed class ChildSessionService : IDisposable
     public void UseAutomaticDesktopSize()
     {
         ThrowIfDisposed();
+        var wasAutomatic = AutomaticDesktopSizeEnabled;
         _fixedDesktopSizeGeneration++;
         _resolutionConfirmationPendingFor = null;
         _settings.Current.Session.AutomaticDesktopSize = true;
         _settings.Current.Session.AutomaticDesktopTarget = AutomaticDesktopSizeTarget.Window;
+        if (!wasAutomatic)
+        {
+            // 固定请求留下的尺寸报告不能确认切换前的自动请求。
+            _desktopWindow?.ResetDisplayConfirmation();
+        }
+        _desktopWindow?.RdpHost.SetDisplayMode(false, SmartSizingEnabled);
         _settings.SaveSoon();
         _desktopWindow?.RdpHost.UpdatePendingReconnectDesktopSize(DesktopSize);
         DesktopSizeChanged?.Invoke(this, EventArgs.Empty);
@@ -554,10 +561,17 @@ public sealed class ChildSessionService : IDisposable
     public void UseAutomaticFullscreenDesktopSize()
     {
         ThrowIfDisposed();
+        var wasAutomatic = AutomaticDesktopSizeEnabled;
         _fixedDesktopSizeGeneration++;
         _resolutionConfirmationPendingFor = null;
         _settings.Current.Session.AutomaticDesktopSize = true;
         _settings.Current.Session.AutomaticDesktopTarget = AutomaticDesktopSizeTarget.MainDesktop;
+        if (!wasAutomatic)
+        {
+            // 固定请求留下的尺寸报告不能确认切换前的自动请求。
+            _desktopWindow?.ResetDisplayConfirmation();
+        }
+        _desktopWindow?.RdpHost.SetDisplayMode(false, SmartSizingEnabled);
         _settings.SaveSoon();
         _desktopWindow?.RdpHost.UpdatePendingReconnectDesktopSize(DesktopSize);
         DesktopSizeChanged?.Invoke(this, EventArgs.Empty);
@@ -1878,6 +1892,7 @@ public sealed class ChildSessionService : IDisposable
     public DesktopSizeChangeResult SetDesktopSize(int width, int height)
     {
         ThrowIfDisposed();
+        var wasAutomatic = AutomaticDesktopSizeEnabled;
         if (!SessionSettings.IsValidDesktopSize(width, height))
         {
             throw new ArgumentOutOfRangeException(
@@ -1908,9 +1923,18 @@ public sealed class ChildSessionService : IDisposable
         var settingsGeneration = _settingsReconnectGeneration;
 
         // 分辨率变了，全屏下「1:1 还是自适应」的判定前提也变了，通知界面重新算。
+        var window = EnsureDesktopWindow();
+        if (wasAutomatic)
+        {
+            // 自动请求的待确认状态不能跨模式保留；固定请求产生的尺寸报告
+            // 也不能用来确认它。
+            window.ResetDisplayConfirmation();
+        }
+        // 固定模式必须在下一次连接/切换前告诉控件：远端尺寸按物理像素提交，
+        // 连接时也按 100% 缩放，避免本机 DPI 把固定分辨率放大。
+        window.RdpHost.SetDisplayMode(true, SmartSizingEnabled);
         DesktopSizeChanged?.Invoke(this, EventArgs.Empty);
 
-        var window = EnsureDesktopWindow();
         window.RdpHost.UpdatePendingReconnectDesktopSize(DesktopSize, exactDesktopSize: true);
         if (window.RdpHost.ConnectedState == 0 && ChildSessionId is null)
         {
@@ -1951,9 +1975,7 @@ public sealed class ChildSessionService : IDisposable
 
         try
         {
-            var dpi = window.Dispatcher.Invoke(
-                () => VisualTreeHelper.GetDpi(window).DpiScaleX);
-            var requested = RdpDisplaySettings.FromClientPixels(width, height, dpi);
+            var requested = RdpDisplaySettings.FromFixedSize(width, height);
             var targetSize = requested.DesktopSize;
             // 让无关的设置重连在接管时能把仍未确认的固定目标一起带走。
             _inFlightFixedSizeTarget = targetSize;
@@ -2004,7 +2026,7 @@ public sealed class ChildSessionService : IDisposable
                     }
 
                     reportVersionBeforeRequest = window.RdpHost.DesktopSizeReportVersion;
-                    return window.RdpHost.RequestDesktopDisplay(requested);
+                    return window.RdpHost.RequestDesktopDisplay(requested, fixedResolution: true);
                 });
                 if (update == RdpActiveXHost.RdpDisplayUpdateResult.NotConnected)
                 {
@@ -3833,7 +3855,7 @@ public sealed class ChildSessionService : IDisposable
     private void AttachRdpHost(MainWindow window)
     {
         window.RdpHost.SetCredentialProvider(ProvideAutoLoginCredential);
-        window.RdpHost.SetSmartSizing(_settings.Current.Session.SmartSizing);
+        window.RdpHost.SetDisplayMode(!AutomaticDesktopSizeEnabled, SmartSizingEnabled);
         window.RdpHost.SetLocalGraphicsEnabled(_settings.Current.Session.LocalGraphicsAcceleration);
         window.RdpHost.SetSendSystemShortcutsToRemote(SendSystemShortcutsToRemote);
         window.RdpHost.SetAudioMuted(AudioMuted);

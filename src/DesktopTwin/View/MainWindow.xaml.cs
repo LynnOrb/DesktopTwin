@@ -419,6 +419,25 @@ public partial class MainWindow : FluentWindow
         _displayResizeFailureNotified = false;
     }
 
+    /// <summary>
+    /// 显示模式切换（固定 ↔ 自动）时作废窗口层的待确认请求。
+    /// 固定请求产生的尺寸报告不能用来确认切换前留下的自动请求，
+    /// 否则切回自动后可能跳过带当前 DPI 的首次提交。
+    /// </summary>
+    internal void ResetDisplayConfirmation()
+    {
+        _displayResizeTimer.Stop();
+        _displayConfirmationTimer.Stop();
+        _pendingDisplaySettings = null;
+        _supersededDisplaySettings = null;
+        _displayRetryCount = 0;
+        _displayStateReadFailureCount = 0;
+        _displayRequestRejected = false;
+        _displayRequireFreshReport = false;
+        _displayRequestReportVersion = 0;
+        ResetAutomaticResolutionRecovery();
+    }
+
     private void QueueDisplayResize()
     {
         var settings = GetWindowDisplaySettings();
