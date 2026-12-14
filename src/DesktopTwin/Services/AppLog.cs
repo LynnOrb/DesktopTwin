@@ -20,8 +20,8 @@ public static class AppLog
         """
         (?ix)
           (bearer\s+)[\w.+/=_-]+
-        | ((?:password|passwd|pwd|secret|token|api[-_]?key)\s*["']?\s*(?:=|:)\s*)(?:"[^"]*"|'[^']*'|[^\s,;}&]+)
-        | (authorization\s*["']?\s*(?:=|:)\s*)[^\r\n]+
+        | ((?:password|passwd|pwd|secret|token|api[-_]?key)\s*(?:["']\s*)?(?:=|:)\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}&]+)
+        | (authorization\s*(?:["']\s*)?(?:=|:)\s*)[^\r\n]+
         """,
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly object SyncRoot = new();

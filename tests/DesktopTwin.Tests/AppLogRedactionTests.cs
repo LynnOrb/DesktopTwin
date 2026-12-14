@@ -14,6 +14,8 @@ public sealed class AppLogRedactionTests
     [InlineData("pwd = abc", "pwd = [redacted]")]
     [InlineData("secret: 's3cr3t'", "secret: [redacted]")]
     [InlineData("token: \"abc def\"", "token: [redacted]")]
+    [InlineData("""{"password":"abc\"TAIL"}""", """{"password":[redacted]}""")]
+    [InlineData("""secret: 'a\'TAIL'""", "secret: [redacted]")]
     [InlineData("api-key = xyz", "api-key = [redacted]")]
     [InlineData("https://x?token=abc&foo=bar", "https://x?token=[redacted]&foo=bar")]
     [InlineData("token=abc; password=def", "token=[redacted]; password=[redacted]")]
