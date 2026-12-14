@@ -16,7 +16,7 @@
 - 问题：聚焦校验和文本下发之间没有原子性。若这期间前台窗口被切到 B，`type` 又没有绑定 `windowId`，文本可能进入 B。
 - 触发条件：另一个程序或用户在毫秒级窗口内抢走焦点。
 - 影响：文本进入非目标窗口，可能触发误操作。
-- 建议：`type` 前重新校验前台窗口并拒绝，或让 agent 侧按 `windowId` 定向输入；至少在 `effect` 中标为 `unverified`。
+- 建议：`type` 前重新校验前台窗口并拒绝，或让 agent 侧按 `windowId` 定向输入；至少在 `effect` 中标为 `unverifiable`。
 - 状态：延后（安全类）。
 
 ### 2. 后台文本回退到顶层窗口
@@ -50,7 +50,7 @@
 
 - 位置：`src/DesktopTwin/Services/McpProtocolHandler.cs`（`TryGetWindowClientBounds` 的 `clientBounds ?? bounds`）
 - 问题：旧代理不返回 `clientBounds` 时会退回窗口外框，按客户区裁剪的截图会把标题栏和边框算进去。
-- 影响：只影响未升级的旧代理；当前要求 `ApiVersion >= 6`。
+- 影响：只影响未升级的旧代理；当前要求 `ApiVersion >= 2`。
 - 建议：把 `clientBounds` 作为必需字段，或按代理版本拒绝。
 - 状态：延后（旧版本场景）。
 

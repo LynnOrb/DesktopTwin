@@ -1312,7 +1312,7 @@ public sealed class McpProtocolHandlerTests
     }
 
     [Fact]
-    public async Task launch_process支持等待窗口()
+    public async Task process_launch支持等待窗口()
     {
         var bridge = new RecordingBridge();
         bridge.Results["desktop_process_launch"] = JsonSerializer.SerializeToElement(new
@@ -1485,7 +1485,7 @@ public sealed class McpProtocolHandlerTests
     }
 
     [Fact]
-    public async Task focus_window转发ensureVisible()
+    public async Task window_focus转发ensureVisible()
     {
         var bridge = new RecordingBridge();
         bridge.Results["desktop_window_focus"] = JsonSerializer.SerializeToElement(new

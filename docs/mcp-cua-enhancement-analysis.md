@@ -42,12 +42,12 @@
 
 - **观看模式**：MCP 启用后默认自动进入观看模式；键鼠和文本注入在子会话 `SessionAgent` 内执行，不要求 RDP 窗口在前台，也不向宿主桌面发送输入。
 - **一次观察拿够上下文**：`desktop_observe` 同时返回会话、前台窗口、焦点元素、窗口列表、UIA 树、截图和坐标映射，返回 `snapshotId`；支持 `diffFromSnapshotId` 增量。
-- **多步动作 + 读回**：`desktop_act` 支持 move/click/type/key/hotkey/scroll/drag/mouse_button/invoke/set_value/focus/wait，每步返回 `effect`：`verified`/`unverified`/`dispatched`/`unknown`/`failed`；支持 `verify=auto|strict|none`、`settleMs`、`focusFirst`、`ensureForeground`、`screenshotAfter`。
-- **动作证据**：`evidence=auto|full|none`；click/invoke 读回目标控件前后状态（value/toggle/selected/expand/range/enabled/focus），必要时截取局部区域比较哈希和像素变化；状态或画面变化时提升为 `verified`，都不变化时返回 `unknown` 和原因。
+- **多步动作 + 读回**：`desktop_act` 支持 move/click/type/key/hotkey/scroll/drag/mouse_button/invoke/set_value/focus/wait，每步返回 `effect`：`confirmed`/`partial`/`unverifiable`/`suspected_noop`/`refused`，以及 `route`/`verification`；支持 `verify=auto|strict|none`、`settleMs`、`focusFirst`、`ensureForeground`、`screenshotAfter`。
+- **动作证据**：`evidence=auto|full|none`；click/invoke 读回目标控件前后状态（value/toggle/selected/expand/range/enabled/focus），必要时截取局部区域比较哈希和像素变化；状态或画面变化时提升为 `confirmed`，都不变化时返回 `suspected_noop` 和原因。
 - **同名控件选择**：`desktop_uia_find` 与 act 的 click/invoke/set_value/type 支持 `index`，命中多个时返回 `resolvedElement`/候选表，越界报 `element_index_out_of_range`。
 - **观察投影**：`desktop_observe` 支持 `query` 只返回匹配分支和祖先、`collapse` 折叠同角色兄弟、`includeImage=auto` 控制截图。
 - **帧绑定**：截图和 observe 返回 `frameId`；act 接受 `frameId`，窗口移动/缩放、分辨率变化或帧过期时返回 `frame_stale`/`frame_expired`，帧外坐标返回 `coordinate_outside_frame`。
-- **窗口生命周期**：`launch_process` 可选 `stabilityMs`（默认 0，匹配即返回）；act 的 click/invoke 返回同进程/owner 链的 `newWindowCandidates`；`list_windows` 带 `ownerWindowId`。
+- **窗口生命周期**：`process_launch` 可选 `stabilityMs`（默认 0，匹配即返回）；act 的 click/invoke 返回同进程/owner 链的 `newWindowCandidates`；`window_list` 带 `ownerWindowId`。
 - **诊断画像**：doctor 输出 `metrics.tools`/`totals`（调用次数、失败、超时、平均/最慢耗时）。
 - **缩放网格**：`desktop_screenshot`/`observe` 的 `zoom`（1–8 倍最近邻）和 `grid`（每 10 屏幕像素）返回坐标映射。
 - **等待替代 sleep**：`desktop_wait_until` 可等窗口、UIA 元素（含 value 校验）、进程出现/退出，避免客户端自己轮询。
@@ -166,8 +166,8 @@
 
 - 来源：`Mrkennyhungry` 0.5.15、`dsh-computer-use-pro`、`dsh-world`。
 - 做法：启动后轮询 2 秒、连续两次有效才认窗口；最小化窗口先恢复，否则像素点击会落到占位符且静默无效；弹窗/菜单是独立窗口，复核要把新窗口算进来；无标题窗口默认可见；按 owner 链跟随替换窗口；UWP 按 AUMID 重拉；托盘/开始菜单启动。
-- 现状：`launch_process` 有 `waitForWindow`，`focus_window` 会在最小化时还原；但没有启动稳定性轮询、弹窗候选、owner 链。
-- 建议：`launch_process` 增加稳定窗口确认；`list_windows` 返回无标题窗口和 owner 关系；act 的复核加入“同进程新窗口”。
+- 现状：`process_launch` 有 `waitForWindow` 和 `stabilityMs`，`window_focus` 会在最小化时还原；弹窗候选、owner 链和 `newWindowCandidates` 已实现；UWP 按 AUMID 重拉未做。
+- 建议：补 UWP 按 AUMID 重拉和托盘/开始菜单启动路径。
 
 ### 4.5 UIA 懒发布与 settle
 
@@ -296,7 +296,7 @@ DesktopTwin 是**桌面输入隔离**，不是文件/网络沙箱。子会话仍
 ### 验收标准（整体）
 
 - “打开记事本 → 输入中文 → 截图确认”≤ 3 次调用完成。
-- 点击/按键后能给出“生效/未生效/不确定”，不会把 `dispatched` 当成成功。
+- 点击/按键后能给出“生效/未生效/不确定”，不会把 `unverifiable` 当成成功。
 - 同名控件、最小化窗口、弹窗菜单、UIA 空树都有明确结果。
 - `desktop_wait_until` 能替代客户端 `sleep`。
 - 长操作可 `status`、可 `stop`。
@@ -341,7 +341,7 @@ DesktopTwin 是**桌面输入隔离**，不是文件/网络沙箱。子会话仍
 - **CUA**：Computer Use Agent，能看屏幕并操作桌面的 Agent。
 - **UIA**：Windows UI Automation，语义化控件树。
 - **CDP**：Chrome DevTools Protocol。
-- **effect**：动作结果语义，`verified/unverified/dispatched/failed`。
+- **effect**：动作结果语义，`confirmed/partial/unverifiable/suspected_noop/refused`。
 - **帧/快照绑定**：把坐标和某一帧截图绑定，旧帧坐标失效。
 - **procedure**：可录制、可回放的操作序列。
 

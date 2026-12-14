@@ -621,7 +621,7 @@ namespace DesktopTwinSessionAgent
                 action = "invoke";
             }
 
-            var delivery = GetString(args, "delivery", false) ?? "auto";
+            var delivery = GetString(args, "delivery", false) ?? "foreground";
             var background = String.Equals(delivery, "background", StringComparison.OrdinalIgnoreCase);
 
             try
