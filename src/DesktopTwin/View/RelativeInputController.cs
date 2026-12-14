@@ -323,6 +323,13 @@ internal sealed class RelativeInputController : IDisposable
             return false;
         }
 
+        // 桌面分身自己置顶时，普通窗口盖不住客户区；按需求不再检查其他窗口。
+        // 未置顶时才用命中测试确认光标下面是 RDP 控件，而不是覆盖窗口。
+        if (_window.Topmost)
+        {
+            return true;
+        }
+
         var under = CursorInput.WindowAt(point.X, point.Y);
         return under != IntPtr.Zero
             && (under == _host.Handle || RawMouseNative.IsChild(_host.Handle, under));
