@@ -432,3 +432,6 @@ DesktopTwin 是**桌面输入隔离**，不是文件/网络沙箱。子会话仍
 | **P3** | — | Playwright 内置/CDP 代理、自动批准、公网签名校验、空闲退出、完整 Computer History | 与现有“子会话隔离 + 客户端直连 CDP”的设计冲突或成本过高 |
 
 结论：**P0 集中在正确性（投递能力、命中、歧义窗口、动作语义、弹窗）**；P1 是协议和部署的结构性改进；P2 是体验与运维；P3 明确不做。
+
+已落地（2026-12-14）：命中测试（点击/拖拽/滚动）、后台静默丢弃拒绝、mbiguous_window_target、popups/locked_by_modal_dialog、错误 hint/
+ext_call。effect 细分（suspected_noop/efused）尚未改，避免破坏现有客户端语义。

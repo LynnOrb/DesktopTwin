@@ -53,12 +53,6 @@ internal sealed partial class McpProtocolHandler
             stabilityMs = 0;
         }
 
-        var wait = await WaitForLaunchedWindowAsync(
-                windowCondition,
-                timeoutMs,
-                stabilityMs,
-                cancellationToken)
-            .ConfigureAwait(false);
         var payload = TryReadToolPayload(response);
         if (payload is null)
         {
@@ -69,6 +63,15 @@ internal sealed partial class McpProtocolHandler
                     cancellationToken)
                 .ConfigureAwait(false);
         }
+
+        var launchedProcessId = (int)(ReadInteger(payload["processId"]) ?? 0);
+        var wait = await WaitForLaunchedWindowAsync(
+                windowCondition,
+                timeoutMs,
+                stabilityMs,
+                launchedProcessId,
+                cancellationToken)
+            .ConfigureAwait(false);
 
         if (wait.Window is not null && wait.Stable)
         {
@@ -84,12 +87,16 @@ internal sealed partial class McpProtocolHandler
         }
 
         payload["waitTimedOut"] = true;
-        var queryFailed = wait.Window is null && wait.Error is not null;
-        payload["waitErrorCode"] = queryFailed
-            ? "window_query_failed"
-            : wait.Window is null
-                ? "window_not_found"
-                : "window_not_stable";
+        var ambiguous = wait.Window is null
+                        && string.Equals(wait.Error, "ambiguous_window_target", StringComparison.Ordinal);
+        var queryFailed = wait.Window is null && wait.Error is not null && !ambiguous;
+        payload["waitErrorCode"] = ambiguous
+            ? "ambiguous_window_target"
+            : queryFailed
+                ? "window_query_failed"
+                : wait.Window is null
+                    ? "window_not_found"
+                    : "window_not_stable";
         if (wait.Window is not null)
         {
             // 匹配到窗口但没达到 stabilityMs：保留窗口信息，但明确标记未稳定。
@@ -103,11 +110,13 @@ internal sealed partial class McpProtocolHandler
             payload["waitError"] = wait.Error;
         }
 
-        var waitMessage = queryFailed
-            ? "window_query_failed: 程序已启动，但读取窗口列表失败。"
-            : wait.Window is null
-                ? "window_not_found: 程序已启动，但等待窗口超时。"
-                : "window_not_stable: 程序已启动，但窗口未在超时前达到稳定时长。";
+        var waitMessage = ambiguous
+            ? "ambiguous_window_target: 启动后匹配到多个窗口，无法确定目标；请用 processId 或更精确的 className/titleContains。"
+            : queryFailed
+                ? "window_query_failed: 程序已启动，但读取窗口列表失败。"
+                : wait.Window is null
+                    ? "window_not_found: 程序已启动，但等待窗口超时。"
+                    : "window_not_stable: 程序已启动，但窗口未在超时前达到稳定时长。";
         return await CompleteToolAsync(
                 toolName,
                 launchArguments,
@@ -126,6 +135,7 @@ internal sealed partial class McpProtocolHandler
             JsonObject condition,
             int timeoutMs,
             int stabilityMs,
+            int launchedProcessId,
             CancellationToken cancellationToken)
     {
         var pipeName = _pipeNameProvider();
@@ -164,6 +174,7 @@ internal sealed partial class McpProtocolHandler
             }
 
             JsonObject? match = null;
+            var matches = new List<JsonObject>();
             var windowsNode = JsonNode.Parse(windowsResult.Result.GetRawText());
             if (windowsNode is JsonObject windowsObject
                 && windowsObject["windows"] is JsonArray windows)
@@ -173,9 +184,33 @@ internal sealed partial class McpProtocolHandler
                     if (windowNode is JsonObject window
                         && MatchesWindow(window, titleContains, className, processId))
                     {
-                        match = (JsonObject)window.DeepClone();
-                        break;
+                        matches.Add((JsonObject)window.DeepClone());
                     }
+                }
+            }
+
+            if (matches.Count > 0)
+            {
+                if (processId is null && launchedProcessId > 0)
+                {
+                    // 优先绑定本次启动的进程；多个候选但都不属于它时拒绝，
+                    // 避免误认一个已存在的同名窗口。
+                    match = matches.FirstOrDefault(item =>
+                        ReadInteger(item["processId"]) == launchedProcessId);
+                    if (match is null)
+                    {
+                        if (matches.Count > 1)
+                        {
+                            return (null, stopwatch.ElapsedMilliseconds,
+                                "ambiguous_window_target", false);
+                        }
+
+                        match = matches[0];
+                    }
+                }
+                else
+                {
+                    match = matches[0];
                 }
             }
 

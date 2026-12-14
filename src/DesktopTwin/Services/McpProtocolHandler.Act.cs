@@ -55,6 +55,32 @@ internal sealed partial class McpProtocolHandler
                 "delivery 必须是 auto、background 或 foreground。"));
         }
 
+        var hasBackgroundAction = steps
+            .OfType<JsonObject>()
+            .Any(step => string.Equals(
+                ReadString(step["delivery"]) ?? delivery,
+                "background",
+                StringComparison.OrdinalIgnoreCase));
+        if (targetWindowId is > 0 && hasBackgroundAction)
+        {
+            var dialog = await FindOwnedVisibleWindowAsync(
+                    pipeName,
+                    targetWindowId.Value,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (dialog is not null)
+            {
+                return Result(id, ToolError(
+                    "blocked_by_modal_dialog",
+                    "目标窗口存在模态对话框，后台动作已拒绝；请先处理对话框。",
+                    new JsonObject
+                    {
+                        ["windowId"] = targetWindowId.Value,
+                        ["dialog"] = dialog
+                    }));
+            }
+        }
+
         var evidenceMode = ReadString(arguments["evidence"])?.ToLowerInvariant() ?? "auto";
         if (evidenceMode is not ("none" or "auto" or "full"))
         {
@@ -910,6 +936,41 @@ internal sealed partial class McpProtocolHandler
         return string.Equals(actual, expected, StringComparison.Ordinal)
             ? "verified"
             : "unverified";
+    }
+
+    private async Task<JsonObject?> FindOwnedVisibleWindowAsync(
+        string pipeName,
+        long windowId,
+        CancellationToken cancellationToken)
+    {
+        var result = await ExecuteAgentAsync(
+                pipeName,
+                "desktop_window_list",
+                new JsonObject
+                {
+                    ["includeHidden"] = false,
+                    ["includeUntitled"] = true
+                },
+                cancellationToken)
+            .ConfigureAwait(false);
+        if (!result.Ok
+            || JsonNode.Parse(result.Result.GetRawText()) is not JsonObject payload
+            || payload["windows"] is not JsonArray windows)
+        {
+            return null;
+        }
+
+        foreach (var node in windows)
+        {
+            if (node is JsonObject window
+                && ReadInteger(window["ownerWindowId"]) == windowId
+                && ReadBoolean(window["visible"]))
+            {
+                return (JsonObject)window.DeepClone();
+            }
+        }
+
+        return null;
     }
 
     /// <summary>

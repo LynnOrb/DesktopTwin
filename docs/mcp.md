@@ -55,7 +55,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | `desktop_status` | 汇总会话、代理可用性、桌面几何、后台操作和警告 | 可选 `operationId` |
 | `desktop_doctor` | 诊断版本、会话、代理、日志目录、截图/UIA 耗时和调用画像 | 无 |
 
-`desktop_observe` 是推荐入口：一次拿到会话尺寸、焦点、窗口、UIA 和截图。指定 `windowId` 且不给区域时，截图裁剪到窗口客户区，`coordinateSpace.window` 给出客户区、实际截图区域、`client=true` 和 `clipped`；用 `coordinateSpace.imageToScreenX/Y` 把图像坐标换算回屏幕坐标。
+`desktop_observe` 是推荐入口：一次拿到会话尺寸、焦点、窗口、UIA 和截图。指定 `windowId` 且不给区域时，截图裁剪到窗口客户区，`coordinateSpace.window` 给出客户区、实际截图区域、`client=true` 和 `clipped`；用 `coordinateSpace.imageToScreenX/Y` 把图像坐标换算回屏幕坐标。指定 `windowId` 时还会返回 `popups`，列出该窗口拥有的可见弹窗；`desktop_act` 使用 `background` 且检测到这类弹窗时返回 `blocked_by_modal_dialog`。
 
 `snapshotId` 缓存 5 分钟。`diffFromSnapshotId` 只返回新增/变化/删除的 UIA 元素（`uia.diff=true`，`uia.nodes` 省略）；基础快照过期时返回完整树并附 `warnings`，`diffOnly=false` 可同时返回完整树和增量。`query` 只保留名称、AutomationId、类名或控件类型包含该子串的元素及祖先，不能与 `diffFromSnapshotId` 同用；`collapse` 默认 `true`，同层同控件类型超过 `collapseThreshold`（默认 12）时折叠并在父节点写 `collapsed`；`includeImage=auto` 只在没有 `query`/`diff` 时附带截图。
 
@@ -107,7 +107,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 `desktop_status` 合并会话和代理信息，返回 `session`、`agentAvailable`、`agent`、`agentCompatible`、`requiredAgentApiVersion` 和后台操作摘要。`desktop_doctor` 额外返回 `version`、`agentApiVersion`、`logDirectory`、`metrics`（最近截图/UIA、最近 20 次调用、按工具的 `tools`/`totals` 统计），不修改状态。
 
-工具结果同时写入 `content[type=text]` 和 `structuredContent`；错误结果至少包含 `code`、`message`、`retryable`。
+工具结果同时写入 `content[type=text]` 和 `structuredContent`；错误结果至少包含 `code`、`message`、`retryable`，并可能带 `hint` 和安全的 `next_call`（例如重新 observe）。
 
 ### 操作录制与回放
 
@@ -197,7 +197,7 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 
 按钮为 `left`/`right`/`middle`；点击 1–3 次，拖拽时长 0–10000ms。`durationMs>0` 的 move 按约 15ms 插值，会阻塞代理并触发路径 hover；默认 0 瞬移。跨调用拖拽用 `mouse_button` 先 down、再 move、最后 up。
 
-带 `windowId` 时 `x/y` 按客户区坐标解释且必须落在客户区内；最小化会先恢复，`activate=true`（默认）先切前台；返回换算后的 `screenX/Y` 和 `windowId`。不带 `windowId` 时是绝对屏幕坐标。
+带 `windowId` 时 `x/y` 按客户区坐标解释且必须落在客户区内；最小化会先恢复，`activate=true`（默认）先切前台；返回换算后的 `screenX/Y` 和 `windowId`。不带 `windowId` 时是绝对屏幕坐标。坐标点击/拖拽/滚动在按下前会做命中测试；该像素属于其他窗口时返回 `click_obscured`/`drag_obscured`/`scroll_obscured`，不发送输入。
 
 ### 键盘
 
@@ -229,6 +229,7 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 - 优先 UIA `ValuePattern`；没有时回退 `PostMessage`，只可靠支持 ASCII；
 - 非 ASCII 且无 ValuePattern 返回 `background_not_supported`；
 - 键/热键不支持后台；
+- Chromium/Electron、WPF、Tk、GTK 的后台点击会返回 `background_unavailable`（PostMessage 会被静默丢弃）；Chromium/WPF/Tk 的后台文本同理，请改用 `foreground` 或 UIA；
 - 后台点击通常只能 `dispatched`，后台文本可回读为 `verified`/`unverified`；
 - 最小化窗口仍会尝试，结果带 `warning`；文本通常可写入，点击可能无效；
 - act 使用 `delivery=background` 时 `focusFirst` 默认关闭。
@@ -329,7 +330,7 @@ desktop_browser_close {"browserId":"br-99d5d996c504","force":true}
 | `desktop_process_launch` | 启动可执行程序，可等待窗口 | `target`；可选 `arguments`、`workingDirectory`、`elevated`、`waitForWindow`、`stabilityMs`、`waitTimeoutMs` |
 | `desktop_process_kill` | 结束分身会话进程 | `processId`；可选 `elevated` |
 
-`desktop_window_close` 不会强制结束保存确认。`process_launch` 的 `waitForWindow` 支持 `titleContains`/`className`/`processId`；`stabilityMs>0` 时要求同一窗口几何持续该毫秒数，默认 0 匹配即返回。结果带 `window`、`waitElapsedMs`、`windowStable`；超时 `window_not_found` 但保留启动结果。窗口/进程操作都校验当前子会话，拒绝跨会话目标和后台代理自身。
+`desktop_window_close` 不会强制结束保存确认。`process_launch` 的 `waitForWindow` 支持 `titleContains`/`className`/`processId`；`stabilityMs>0` 时要求同一窗口几何持续该毫秒数，默认 0 匹配即返回。等待会优先绑定本次启动的 PID；多个候选且都不属于它时返回 `ambiguous_window_target`，不会误认已存在的同名窗口。结果带 `window`、`waitElapsedMs`、`windowStable`；超时 `window_not_found` 但保留启动结果。窗口/进程操作都校验当前子会话，拒绝跨会话目标和后台代理自身。
 
 `elevated=false`（默认）走 `SessionAgent`，代理管理员时使用 linked limited token 结束普通进程，没有则用代理令牌；失败不回退主进程。`elevated=true` 由主进程执行：启动用临时计划任务以最高令牌运行，结束用主进程管理员令牌，默认需要授权。提权启动 10 秒内无法确认 PID 时返回 `processId=null` 和 `warning`，可用 `desktop_process_list` 查找。没有普通权限令牌时 `elevated=false` 实际仍以管理员执行，返回 `elevated=true` 和 `warning`。
 

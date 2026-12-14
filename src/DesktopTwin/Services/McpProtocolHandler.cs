@@ -1052,6 +1052,41 @@ internal sealed partial class McpProtocolHandler
             ["message"] = message,
             ["retryable"] = retryable
         };
+
+        var (hint, nextCall) = code switch
+        {
+            "background_unavailable" => (
+                "改用 delivery=foreground，或在支持 ValuePattern 的元素上使用 UIA。",
+                (JsonObject?)null),
+            "click_obscured" or "drag_obscured" or "scroll_obscured" => (
+                "先聚焦目标窗口，或改用后台点击/滚动。",
+                (JsonObject?)null),
+            "frame_stale" or "frame_expired" or "frame_window_gone"
+                or "frame_unverifiable" => (
+                "重新 observe 或截图后再操作。",
+                new JsonObject
+                {
+                    ["tool"] = "desktop_observe",
+                    ["arguments"] = new JsonObject()
+                }),
+            "ambiguous_window_target" => (
+                "用 processId 或更精确的 className/titleContains 指定窗口。",
+                (JsonObject?)null),
+            "focus_lost" => (
+                "先调用 desktop_window_focus 激活目标窗口。",
+                (JsonObject?)null),
+            _ => (null, (JsonObject?)null)
+        };
+        if (hint is not null)
+        {
+            structured["hint"] = hint;
+        }
+
+        if (nextCall is not null)
+        {
+            structured["next_call"] = nextCall;
+        }
+
         if (details is not null)
         {
             foreach (var pair in details)

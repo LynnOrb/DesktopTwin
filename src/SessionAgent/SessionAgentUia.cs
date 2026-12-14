@@ -190,6 +190,17 @@ namespace DesktopTwinSessionAgent
             };
         }
 
+        private static bool BackgroundTextWouldBeDropped(IntPtr hwnd)
+        {
+            var builder = new System.Text.StringBuilder(256);
+            DesktopNative.GetClassName(hwnd, builder, builder.Capacity);
+            var className = builder.ToString();
+            return className.StartsWith("Chrome_WidgetWin", StringComparison.OrdinalIgnoreCase)
+                   || className.StartsWith("HwndWrapper", StringComparison.Ordinal)
+                   || className == "TkTopLevel"
+                   || className.StartsWith("TkTopLevel.", StringComparison.Ordinal);
+        }
+
         private static int GetTopLevelWindowHandle(AutomationElement element)
         {
             var current = element;
@@ -1300,6 +1311,14 @@ namespace DesktopTwinSessionAgent
                 throw new AgentOperationException(
                     "background_not_supported",
                     "元素没有可用于后台输入的窗口句柄。");
+            }
+
+            if (BackgroundTextWouldBeDropped(
+                    new IntPtr(GetTopLevelWindowHandle(element))))
+            {
+                throw new AgentOperationException(
+                    "background_unavailable",
+                    "目标窗口类不支持可靠的后台文本投递；请改用 foreground 或 UIA ValuePattern。");
             }
 
             for (var i = 0; i < text.Length; i++)

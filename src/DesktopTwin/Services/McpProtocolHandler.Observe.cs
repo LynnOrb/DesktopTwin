@@ -213,6 +213,27 @@ internal sealed partial class McpProtocolHandler
             }
         }
 
+        if (windowsPayload is not null
+            && explicitWindowId is > 0
+            && windowsPayload["windows"] is JsonArray allWindows)
+        {
+            var popups = new JsonArray();
+            foreach (var node in allWindows)
+            {
+                if (node is JsonObject popup
+                    && ReadInteger(popup["ownerWindowId"]) == explicitWindowId
+                    && ReadBoolean(popup["visible"]))
+                {
+                    popups.Add(popup.DeepClone());
+                }
+            }
+
+            if (popups.Count > 0)
+            {
+                payload["popups"] = popups;
+            }
+        }
+
         JsonObject? currentUia = null;
         var projectedUia = false;
         if (includeUia)

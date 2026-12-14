@@ -1425,6 +1425,22 @@ namespace DesktopTwinSessionAgent
             return hitRoot == targetRoot || hit == target || hitRoot == target;
         }
 
+        private static bool BackgroundClickWouldBeDropped(IntPtr window)
+        {
+            var className = GetWindowClass(window);
+            return IsChromiumWindowClass(className)
+                   || className.StartsWith("HwndWrapper", StringComparison.Ordinal)
+                   || className == "TkTopLevel"
+                   || className.StartsWith("TkTopLevel.", StringComparison.Ordinal)
+                   || className.StartsWith("gdkWindow", StringComparison.Ordinal)
+                   || className.StartsWith("gdkSurface", StringComparison.Ordinal);
+        }
+
+        private static bool IsChromiumWindowClass(string className)
+        {
+            return className.StartsWith("Chrome_WidgetWin", StringComparison.OrdinalIgnoreCase);
+        }
+
         public static object MouseDrag(Dictionary<string, object> args)
         {
             var fromX = GetInt(args, "fromX", null, null);
@@ -1447,6 +1463,15 @@ namespace DesktopTwinSessionAgent
             var desktop = GetVirtualScreen();
             EnsurePointInsideVirtualScreen(desktop, fromPoint.X, fromPoint.Y);
             EnsurePointInsideVirtualScreen(desktop, toPoint.X, toPoint.Y);
+
+            if (windowId > 0
+                && (!PointBelongsToWindow(windowId, fromPoint.X, fromPoint.Y)
+                    || !PointBelongsToWindow(windowId, toPoint.X, toPoint.Y)))
+            {
+                throw new AgentOperationException(
+                    "drag_obscured",
+                    "拖拽起点或终点被其他窗口遮挡，拖拽未发送；请先聚焦目标窗口。");
+            }
 
             MoveMouse(fromPoint.X, fromPoint.Y);
             Thread.Sleep(15);
@@ -1511,6 +1536,13 @@ namespace DesktopTwinSessionAgent
             var point = ResolveWindowPoint(args, x, y, out windowId);
             MoveMouse(point.X, point.Y);
             Thread.Sleep(15);
+            if (windowId > 0 && !PointBelongsToWindow(windowId, point.X, point.Y))
+            {
+                throw new AgentOperationException(
+                    "scroll_obscured",
+                    "滚动坐标被其他窗口遮挡，滚轮未发送；请先聚焦目标窗口。");
+            }
+
             SendMouseInput(0, 0, delta, horizontal
                 ? DesktopNative.MouseEventHWheel
                 : DesktopNative.MouseEventWheel);
@@ -2732,6 +2764,14 @@ namespace DesktopTwinSessionAgent
             int clicks,
             int holdMs)
         {
+            if (BackgroundClickWouldBeDropped(window))
+            {
+                throw new AgentOperationException(
+                    "background_unavailable",
+                    "目标窗口类 '" + GetWindowClass(window)
+                    + "' 不支持可靠的后台点击；请改用 delivery=foreground。");
+            }
+
             uint downMessage;
             uint upMessage;
             var keyState = 0;

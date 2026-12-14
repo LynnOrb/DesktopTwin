@@ -1774,6 +1774,130 @@ public sealed class McpProtocolHandlerTests
     }
 
     [Fact]
+    public async Task process_launch多窗口都不属于启动进程时返回歧义()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_process_launch"] = JsonSerializer.SerializeToElement(new
+        {
+            processId = 555
+        });
+        bridge.Results["desktop_window_list"] = JsonSerializer.SerializeToElement(new
+        {
+            windows = new[]
+            {
+                new
+                {
+                    windowId = 1,
+                    processId = 123,
+                    title = "Notepad",
+                    className = "Notepad",
+                    visible = true,
+                    bounds = new { left = 0, top = 0, width = 400, height = 300 }
+                },
+                new
+                {
+                    windowId = 2,
+                    processId = 999,
+                    title = "Notepad",
+                    className = "Notepad",
+                    visible = true,
+                    bounds = new { left = 0, top = 0, width = 400, height = 300 }
+                }
+            },
+            count = 2
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_process_launch","arguments":{"target":"C:\\Windows\\System32\\notepad.exe","waitForWindow":{"className":"Notepad"},"waitTimeoutMs":600}}}
+            """), CancellationToken.None);
+
+        Assert.True(response!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Equal(
+            "ambiguous_window_target",
+            response["result"]!["structuredContent"]!["waitErrorCode"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task observe返回目标窗口的弹窗()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_window_list"] = JsonSerializer.SerializeToElement(new
+        {
+            windows = new[]
+            {
+                new
+                {
+                    windowId = 10,
+                    processId = 123,
+                    title = "Notepad",
+                    className = "Notepad",
+                    visible = true,
+                    ownerWindowId = 0,
+                    bounds = new { left = 0, top = 0, width = 400, height = 300 }
+                },
+                new
+                {
+                    windowId = 11,
+                    processId = 123,
+                    title = "另存为",
+                    className = "#32770",
+                    visible = true,
+                    ownerWindowId = 10,
+                    bounds = new { left = 50, top = 50, width = 300, height = 200 }
+                }
+            },
+            count = 2
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_observe","arguments":{"windowId":10,"includeScreenshot":false,"includeUia":false,"includeFocus":false}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var payload = GetToolPayloadFromResponse(response!);
+        Assert.Single(payload["popups"]!.AsArray());
+        Assert.Equal(
+            11,
+            payload["popups"]![0]!["windowId"]!.GetValue<long>());
+    }
+
+    [Fact]
+    public async Task act后台动作遇到模态对话框时拒绝()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_window_list"] = JsonSerializer.SerializeToElement(new
+        {
+            windows = new[]
+            {
+                new
+                {
+                    windowId = 11,
+                    processId = 123,
+                    title = "另存为",
+                    className = "#32770",
+                    visible = true,
+                    ownerWindowId = 10,
+                    bounds = new { left = 50, top = 50, width = 300, height = 200 }
+                }
+            },
+            count = 1
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_act","arguments":{"windowId":10,"delivery":"background","steps":[{"action":"type","elementId":5,"text":"x"}]}}}
+            """), CancellationToken.None);
+
+        Assert.True(response!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Equal(
+            "blocked_by_modal_dialog",
+            response["result"]!["structuredContent"]!["code"]!.GetValue<string>());
+        Assert.DoesNotContain("desktop_keyboard_type", bridge.Operations);
+    }
+
+    [Fact]
     public async Task act后台输入需要elementId()
     {
         var handler = new McpProtocolHandler(new RecordingBridge(), () => "DesktopTwin.AgentControl.test");
