@@ -26,6 +26,7 @@ internal sealed class RelativeInputController : IDisposable
     private uint? _sessionId;
     private RdpActiveXHost _host;
     private readonly CaptureReleaseGesture _gesture = new();
+    private readonly GameMouseCaptureState _gameMouseState = new();
     private bool _failed;
     private bool _disposed;
     private bool _foregroundActive;
@@ -84,7 +85,46 @@ internal sealed class RelativeInputController : IDisposable
     {
         _gesture.ObserveMessage(message, key, alt || Status?.CursorVisible == true);
         var pressingAlt = (message is 0x100 or 0x104) && (key is 0x12 or 0xA4 or 0xA5);
+        var releasingAlt = (message is 0x101 or 0x105) && (key is 0x12 or 0xA4 or 0xA5);
+        if (pressingAlt)
+        {
+            BeginAltPause();
+        }
+        else if (releasingAlt)
+        {
+            EndAltPause();
+        }
+
+        if (!alt
+            && !_gameMouseState.AltHeld
+            && CaptureReleaseGesture.IsCaptureClick(message)
+            && IsCursorInsideClientOnce()
+            && ShouldRun(
+                _settings.Current.Session.RelativeMouseMode,
+                _settings.Current.Session.WatchMode,
+                _service.IsLoginComplete,
+                _service.ConnectedState == 1))
+        {
+            // 只有客户区内的点击才进入限制；标题栏/窗口外的消息不会到这里。
+            _gameMouseState.Engage();
+        }
+
         if (_gesture.Released || alt || pressingAlt) ReleasePointer();
+    }
+
+    private void BeginAltPause()
+    {
+        if (_gameMouseState.AltHeld) return;
+        _gameMouseState.BeginAlt();
+        if (_gameMouseState.Engaged) ReleasePointer();
+    }
+
+    private void EndAltPause()
+    {
+        if (!_gameMouseState.AltHeld) return;
+        // Alt 按住期间不做位置计算；只在松开时判断一次。
+        _gameMouseState.EndAlt(IsCursorInsideClientOnce());
+        if (!_gameMouseState.Engaged) ReleasePointer();
     }
 
     private void Poll(object? sender, EventArgs e) => Synchronize();
@@ -108,6 +148,7 @@ internal sealed class RelativeInputController : IDisposable
         var watchMode = _settings.Current.Session.WatchMode;
         if (!ShouldRun(enabled, watchMode, _service.IsLoginComplete, _service.ConnectedState == 1))
         {
+            _gameMouseState.Reset();
             // 观看模式/关闭游戏鼠标时彻底停止通道；登录未完成时先不启动，
             // 避免接收端尚未就绪就失败并弹出无意义通知。
             if (!enabled || watchMode)
@@ -137,6 +178,7 @@ internal sealed class RelativeInputController : IDisposable
             && ChildSessionNativeMethods.GetForegroundWindow() == handle;
         if (!foreground || !session.Ready)
         {
+            _gameMouseState.Reset();
             _foregroundActive = false;
             _poll.Stop();
             // 先撤销租约，再释放指针：ReleaseForegroundLease 需要短暂
@@ -164,6 +206,24 @@ internal sealed class RelativeInputController : IDisposable
     }
     private bool UpdateCapture()
     {
+        var alt = RawMouseNative.GetAsyncKeyState(0x12) < 0;
+        _gesture.ObserveModifiers(alt, RawMouseNative.GetAsyncKeyState(0x11) < 0);
+        if (alt)
+        {
+            // Alt 按住期间只暂停捕获，不计算 bounds / 光标位置。
+            BeginAltPause();
+            return false;
+        }
+        if (_gameMouseState.AltHeld)
+        {
+            // Alt 松开时只判断一次光标是否仍在本客户区内。
+            EndAltPause();
+            if (!_gameMouseState.Engaged)
+            {
+                return true;
+            }
+        }
+
         if (_requiresFreshStatus)
         {
             if (Status is not { } fresh || fresh.Exchange <= _foregroundExchangeWatermark)
@@ -177,16 +237,6 @@ internal sealed class RelativeInputController : IDisposable
             _requiresFreshStatus = false;
         }
 
-        var alt = RawMouseNative.GetAsyncKeyState(0x12) < 0;
-        _gesture.ObserveModifiers(alt, RawMouseNative.GetAsyncKeyState(0x11) < 0);
-        if (alt && Captured)
-        {
-            // Alt 会临时把鼠标交还给原生 RDP。必须立即结束相对捕获，
-            // 否则原生收到按下、过滤器收到抬起，消息会不配对。
-            ReleasePointer();
-            return false;
-        }
-
         var inputWindow = ChildSessionNativeMethods.GetRdpInputWindow(_host.Handle);
         if (inputWindow == 0 || !TryGetViewportBounds(out var bounds))
         {
@@ -196,17 +246,29 @@ internal sealed class RelativeInputController : IDisposable
         }
         _capture.Observe(inputWindow, _host.Handle);
 
+        if (!_gameMouseState.Engaged)
+        {
+            // 还没在客户区内点过鼠标：只保持消息过滤器，不裁剪、不捕获。
+            ReleasePointer();
+            return true;
+        }
+
         if (!CursorInput.TryCursor(out var point))
         {
             ReleasePointer();
             return true;
         }
 
-        var capture = !alt && !_gesture.Released && Status?.CursorVisible == false
+        var capture = !_gesture.Released && Status?.CursorVisible == false
             && (Captured || (Contains(bounds, point)
                 && (_capture.HasLegacyButtons || !AnyMouseButtonDown())))
             && ChildSessionNativeMethods.HasRdpClientFocus(_host.Handle);
-        if (!capture) { ReleasePointer(); return true; }
+        if (!capture)
+        {
+            ReleasePointer();
+            _capture.TryConstrainViewport(bounds);
+            return true;
+        }
         _capture.Start(inputWindow, bounds);
         _capture.Constrain(bounds);
         return true;
@@ -235,6 +297,11 @@ internal sealed class RelativeInputController : IDisposable
     private static bool Contains(WindowNativeMethods.NativeRect bounds, (int X, int Y) point) =>
         point.X >= bounds.Left && point.X < bounds.Right
         && point.Y >= bounds.Top && point.Y < bounds.Bottom;
+
+    private bool IsCursorInsideClientOnce() =>
+        TryGetViewportBounds(out var bounds)
+        && CursorInput.TryCursor(out var point)
+        && Contains(bounds, point);
     private async Task StartSessionAsync(uint id)
     {
         using var start = new CancellationTokenSource();
@@ -343,6 +410,7 @@ internal sealed class RelativeInputController : IDisposable
         Release();
         _activity.Update(false, false, false);
         _capture.Detach();
+        _gameMouseState.Reset();
         _starting?.Cancel();
         _session?.Dispose();
         _session = null;

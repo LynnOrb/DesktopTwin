@@ -97,27 +97,71 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
     {
         var x = bounds.Left + (bounds.Right - bounds.Left) / 2;
         var y = bounds.Top + (bounds.Bottom - bounds.Top) / 2;
-        // 目标点没变也要确认裁剪区仍是我们设的；别的程序可能已经改掉它。
-        if (_ownsClip && _clip.Left == x && _clip.Top == y
-            && RawMouseNative.GetClipCursor(out var current)
-            && current.Left == _clip.Left && current.Top == _clip.Top
-            && current.Right == _clip.Right && current.Bottom == _clip.Bottom)
-        {
-            return;
-        }
-        ReleaseConfinement();
-        var clip = new WindowNativeMethods.NativeRect
+        var center = new WindowNativeMethods.NativeRect
         {
             Left = x,
             Top = y,
             Right = x + 1,
             Bottom = y + 1
         };
+
+        // 目标点没变也要确认裁剪区仍是我们设的；别的程序可能已经改掉它。
+        if (OwnsCurrentClip(center))
+        {
+            return;
+        }
+
+        ReleaseConfinement();
         CursorInput.MoveTo(x, y);
-        if (!RawMouseNative.ClipCursor(ref clip)) throw new System.ComponentModel.Win32Exception();
-        _clip = clip;
-        _ownsClip = true;
+        if (!SetClip(center)) throw new System.ComponentModel.Win32Exception();
     }
+
+    /// <summary>
+    /// 把系统光标限制在 RDP 客户区内，不移动光标。用于游戏鼠标已开启、
+    /// 但尚未进入相对捕获的过渡状态；失败时 fail-open。
+    /// </summary>
+    internal bool TryConstrainViewport(WindowNativeMethods.NativeRect bounds)
+    {
+        if (bounds.Right <= bounds.Left || bounds.Bottom <= bounds.Top)
+        {
+            return false;
+        }
+
+        if (OwnsCurrentClip(bounds))
+        {
+            return true;
+        }
+
+        ReleaseConfinement();
+        return SetClip(bounds);
+    }
+
+    private bool OwnsCurrentClip(WindowNativeMethods.NativeRect bounds) =>
+        _ownsClip
+        && SameClip(_clip, bounds)
+        && RawMouseNative.GetClipCursor(out var current)
+        && SameClip(current, _clip);
+
+    private bool SetClip(WindowNativeMethods.NativeRect bounds)
+    {
+        if (!RawMouseNative.ClipCursor(ref bounds))
+        {
+            return false;
+        }
+
+        _clip = bounds;
+        _ownsClip = true;
+        return true;
+    }
+
+    private static bool SameClip(
+        WindowNativeMethods.NativeRect first,
+        WindowNativeMethods.NativeRect second) =>
+        first.Left == second.Left
+        && first.Top == second.Top
+        && first.Right == second.Right
+        && first.Bottom == second.Bottom;
+
     private void ReleaseConfinement()
     {
         if (!_ownsClip) return;
@@ -126,8 +170,7 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
             // 读不到当前裁剪区就无法确认状态，保留所有权等下次重试。
             return;
         }
-        if (current.Left != _clip.Left || current.Top != _clip.Top
-            || current.Right != _clip.Right || current.Bottom != _clip.Bottom)
+        if (!SameClip(current, _clip))
         {
             // 已被别的程序替换，不再归我们所有。
             _ownsClip = false;
