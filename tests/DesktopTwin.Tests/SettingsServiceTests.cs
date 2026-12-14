@@ -310,6 +310,14 @@ public sealed class SettingsServiceTests : IDisposable
         Assert.False(ElevatedLaunchConsent.IsValid(consent, @"C:\Games\other.exe", "--windowed"));
         Assert.False(ElevatedLaunchConsent.IsValid(consent, path, "--fullscreen"));
         Assert.False(ElevatedLaunchConsent.IsValid(null, path, "--windowed"));
+
+        // 工作目录也参与绑定：换目录必须重新确认。
+        Assert.False(ElevatedLaunchConsent.IsValid(consent, path, "--windowed", @"C:\GameWork"));
+        var directoryConsent = ElevatedLaunchConsent.Issue(path, "--windowed", @"C:\GameWork");
+        Assert.True(ElevatedLaunchConsent.IsValid(
+            directoryConsent, path, "--windowed", @"C:\GameWork"));
+        Assert.False(ElevatedLaunchConsent.IsValid(
+            directoryConsent, path, "--windowed", @"C:\OtherWork"));
     }
 
     public void Dispose()

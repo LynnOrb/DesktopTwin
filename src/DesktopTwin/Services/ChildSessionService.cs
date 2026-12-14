@@ -2903,7 +2903,8 @@ public sealed class ChildSessionService : IDisposable
             target.Path,
             target.Arguments,
             target.RunAsAdministrator,
-            isAutomatic: false);
+            isAutomatic: false,
+            workingDirectory: target.WorkingDirectory);
     }
 
     /// <summary>
@@ -3990,20 +3991,23 @@ public sealed class ChildSessionService : IDisposable
         string executablePath,
         string arguments,
         bool runAsAdministrator,
-        bool isAutomatic) =>
+        bool isAutomatic,
+        string? workingDirectory = null) =>
         LaunchProgramCoreAsync(
             executablePath,
             arguments,
             runAsAdministrator,
             isAutomatic,
-            expectedLoginGeneration: null);
+            expectedLoginGeneration: null,
+            workingDirectory: workingDirectory);
 
     private async Task<bool> LaunchProgramCoreAsync(
         string executablePath,
         string arguments,
         bool runAsAdministrator,
         bool isAutomatic,
-        int? expectedLoginGeneration)
+        int? expectedLoginGeneration,
+        string? workingDirectory = null)
     {
         await _launchSemaphore.WaitAsync();
         try
@@ -4034,7 +4038,8 @@ public sealed class ChildSessionService : IDisposable
                 childSessionId,
                 executablePath,
                 arguments,
-                runAsAdministrator);
+                runAsAdministrator,
+                workingDirectory);
             RefreshState(
                 Locale.Format("Svc.Status.Launched", childSessionId, fileName)
                 + (runAsAdministrator ? Locale.Get("Svc.Status.LaunchedElevated") : string.Empty));
@@ -4706,14 +4711,16 @@ public sealed class ChildSessionService : IDisposable
                             if (ElevatedLaunchConsent.IsValid(
                                     target.ElevatedLaunchConsent,
                                     target.Path,
-                                    target.Arguments))
+                                    target.Arguments,
+                                    target.WorkingDirectory))
                             {
                                 if (!await LaunchProgramCoreAsync(
                                         target.Path,
                                         target.Arguments,
                                         runAsAdministrator: true,
                                         isAutomatic: true,
-                                        expectedLoginGeneration: loginGeneration))
+                                        expectedLoginGeneration: loginGeneration,
+                                        workingDirectory: target.WorkingDirectory))
                                 {
                                     return;
                                 }
@@ -4734,7 +4741,8 @@ public sealed class ChildSessionService : IDisposable
                                     target.Arguments,
                                     runAsAdministrator: false,
                                     isAutomatic: true,
-                                    expectedLoginGeneration: loginGeneration))
+                                    expectedLoginGeneration: loginGeneration,
+                                    workingDirectory: target.WorkingDirectory))
                             {
                                 return;
                             }

@@ -195,6 +195,9 @@ public sealed class LaunchTarget
     /// <summary>命令行参数。</summary>
     public string Arguments { get; set; } = string.Empty;
 
+    /// <summary>启动时使用的工作目录；为空时使用程序所在目录。</summary>
+    public string WorkingDirectory { get; set; } = string.Empty;
+
     /// <summary>是否以管理员权限启动。</summary>
     public bool RunAsAdministrator { get; set; }
 
