@@ -273,7 +273,9 @@ internal sealed partial class McpProtocolHandler
             var stepDelivery = ReadString(step["delivery"])?.ToLowerInvariant() ?? delivery;
             if (stepDelivery is not ("background" or "foreground"))
             {
-                return Result(id, ToolError(
+                return Result(id, ActValidationFailure(
+                    stepResults,
+                    index,
                     "invalid_arguments",
                     $"第 {index} 个动作：delivery 必须是 background 或 foreground。"));
             }
@@ -281,7 +283,9 @@ internal sealed partial class McpProtocolHandler
             var stepEvidence = ReadString(step["evidence"])?.ToLowerInvariant() ?? evidenceMode;
             if (stepEvidence is not ("none" or "auto" or "full"))
             {
-                return Result(id, ToolError(
+                return Result(id, ActValidationFailure(
+                    stepResults,
+                    index,
                     "invalid_arguments",
                     $"第 {index} 个动作：evidence 必须是 none、auto 或 full。"));
             }
@@ -444,6 +448,49 @@ internal sealed partial class McpProtocolHandler
                     }
 
                     stepArguments["windowId"] = clickWindowId.Value;
+                }
+            }
+
+            if (string.Equals(stepDelivery, "background", StringComparison.Ordinal))
+            {
+                // 逐步骤检查实际目标：frameId 或步骤 windowId 可能改变了目标，
+                // 前一步也可能刚刚打开了模态对话框。
+                var backgroundWindowId = ReadInteger(stepArguments?["windowId"])
+                                         ?? ReadInteger(step["windowId"])
+                                         ?? targetWindowId;
+                if (backgroundWindowId is > 0)
+                {
+                    var dialog = await FindOwnedVisibleWindowAsync(
+                            pipeName,
+                            backgroundWindowId.Value,
+                            cancellationToken)
+                        .ConfigureAwait(false);
+                    if (dialog is not null)
+                    {
+                        stepResults.Add(new JsonObject
+                        {
+                            ["index"] = index,
+                            ["action"] = action,
+                            ["ok"] = false,
+                            ["effect"] = "refused",
+                            ["error"] = "目标窗口存在模态对话框，后台动作已拒绝。"
+                        });
+                        return Result(id, BuildCompositeResult(
+                            new JsonObject
+                            {
+                                ["steps"] = stepResults,
+                                ["failedStep"] = index,
+                                ["errorCode"] = "blocked_by_modal_dialog",
+                                ["windowId"] = backgroundWindowId.Value,
+                                ["dialog"] = dialog
+                            },
+                            null,
+                            null,
+                            0,
+                            0,
+                            isError: true,
+                            errorText: "blocked_by_modal_dialog: 目标窗口存在模态对话框，后台动作已拒绝；请先处理对话框。"));
+                    }
                 }
             }
 

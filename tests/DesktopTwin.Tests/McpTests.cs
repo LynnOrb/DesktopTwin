@@ -1667,6 +1667,96 @@ public sealed class McpProtocolHandlerTests
     }
 
     [Fact]
+    public async Task act中途无效delivery保留已完成步骤()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_uia_invoke"] = JsonSerializer.SerializeToElement(new
+        {
+            elementId = 5,
+            action = "click",
+            ok = true
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_act","arguments":{"steps":[{"action":"click","elementId":5},{"action":"click","elementId":6,"delivery":"auto"}]}}}
+            """), CancellationToken.None);
+
+        Assert.True(response!["result"]!["isError"]!.GetValue<bool>());
+        var payload = response["result"]!["structuredContent"]!;
+        Assert.Equal("invalid_arguments", payload["errorCode"]!.GetValue<string>());
+        Assert.Equal(1, payload["failedStep"]!.GetValue<int>());
+        Assert.Single(payload["steps"]!.AsArray());
+        Assert.Equal(0, payload["steps"]![0]!["index"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task act步骤windowId的模态对话框阻止后台动作()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_window_list"] = JsonSerializer.SerializeToElement(new
+        {
+            windows = new object[]
+            {
+                new
+                {
+                    windowId = 10,
+                    processId = 123,
+                    title = "主窗口",
+                    className = "MainWindow",
+                    visible = true,
+                    bounds = new { left = 0, top = 0, width = 800, height = 600 }
+                },
+                new
+                {
+                    windowId = 11,
+                    processId = 123,
+                    title = "另存为",
+                    className = "#32770",
+                    visible = true,
+                    ownerWindowId = 10,
+                    bounds = new { left = 50, top = 50, width = 300, height = 200 }
+                }
+            },
+            count = 2
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_act","arguments":{"delivery":"background","steps":[{"action":"click","elementId":5,"windowId":10}]}}}
+            """), CancellationToken.None);
+
+        Assert.True(response!["result"]!["isError"]!.GetValue<bool>());
+        var payload = response["result"]!["structuredContent"]!;
+        Assert.Equal("blocked_by_modal_dialog", payload["errorCode"]!.GetValue<string>());
+        Assert.Equal(0, payload["failedStep"]!.GetValue<int>());
+        Assert.DoesNotContain("desktop_uia_invoke", bridge.Operations);
+    }
+
+    [Fact]
+    public async Task doctor把未知工具归入固定指标项()
+    {
+        var handler = new McpProtocolHandler(new RecordingBridge(), () => "DesktopTwin.AgentControl.test");
+        await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"bogus_one","arguments":{}}}
+            """), CancellationToken.None);
+        await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"bogus_two","arguments":{}}}
+            """), CancellationToken.None);
+
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"desktop_doctor","arguments":{}}}
+            """), CancellationToken.None);
+
+        var payload = GetToolPayloadFromResponse(response!);
+        var tools = payload["metrics"]!["tools"]!.AsArray();
+        Assert.Contains(tools, node => node!["tool"]!.GetValue<string>() == "invalid_tool");
+        Assert.DoesNotContain(
+            tools,
+            node => node!["tool"]!.GetValue<string>().StartsWith("bogus", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task wait进程查询失败时不会误判已退出()
     {
         var bridge = new RecordingBridge { FailureCode = "agent_timeout" };

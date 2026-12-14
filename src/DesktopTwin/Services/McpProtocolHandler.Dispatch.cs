@@ -284,8 +284,17 @@ internal sealed partial class McpProtocolHandler
 
     private static JsonObject? TryReadToolPayload(JsonObject response)
     {
-        if (response["result"] is not JsonObject result
-            || result["content"] is not JsonArray content)
+        if (response["result"] is not JsonObject result)
+        {
+            return null;
+        }
+
+        if (result["structuredContent"] is JsonObject structured)
+        {
+            return structured.DeepClone() as JsonObject;
+        }
+
+        if (result["content"] is not JsonArray content)
         {
             return null;
         }
@@ -349,6 +358,13 @@ internal sealed partial class McpProtocolHandler
 
     private void RecordToolCall(string toolName, long elapsedMs, JsonObject response)
     {
+        if (!McpToolCatalog.Tools.Any(
+                tool => string.Equals(tool.Name, toolName, StringComparison.Ordinal)))
+        {
+            // 无效名称归入固定项，避免客户端持续发送随机名称时字典无限增长。
+            toolName = "invalid_tool";
+        }
+
         var failed = IsToolError(response);
         var errorCode = response["result"] is JsonObject result
                         && result["structuredContent"] is JsonObject structured

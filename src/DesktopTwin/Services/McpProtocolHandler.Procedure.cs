@@ -562,6 +562,12 @@ internal sealed partial class McpProtocolHandler
             return error;
         }
 
+        if (ReadNullableString(payload["message"]) is { } message)
+        {
+            var code = ReadNullableString(payload["code"]);
+            return string.IsNullOrWhiteSpace(code) ? message : $"{code}: {message}";
+        }
+
         if (payload["steps"] is JsonArray steps)
         {
             foreach (var node in steps)

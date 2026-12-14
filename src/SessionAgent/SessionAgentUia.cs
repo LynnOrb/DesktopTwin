@@ -201,6 +201,19 @@ namespace DesktopTwinSessionAgent
                    || className.StartsWith("TkTopLevel.", StringComparison.Ordinal);
         }
 
+        private static bool BackgroundClickWouldBeDropped(IntPtr hwnd)
+        {
+            var builder = new System.Text.StringBuilder(256);
+            DesktopNative.GetClassName(hwnd, builder, builder.Capacity);
+            var className = builder.ToString();
+            return className.StartsWith("Chrome_WidgetWin", StringComparison.OrdinalIgnoreCase)
+                   || className.StartsWith("HwndWrapper", StringComparison.Ordinal)
+                   || className == "TkTopLevel"
+                   || className.StartsWith("TkTopLevel.", StringComparison.Ordinal)
+                   || className.StartsWith("gdkWindow", StringComparison.Ordinal)
+                   || className.StartsWith("gdkSurface", StringComparison.Ordinal);
+        }
+
         private static int GetTopLevelWindowHandle(AutomationElement element)
         {
             var current = element;
@@ -1196,6 +1209,13 @@ namespace DesktopTwinSessionAgent
                     "元素没有可用于后台点击的窗口句柄。");
             }
 
+            if (BackgroundClickWouldBeDropped(hwnd))
+            {
+                throw new AgentOperationException(
+                    "background_unavailable",
+                    "目标窗口类不支持可靠的后台点击投递；请改用 foreground 或 UIA 语义点击。");
+            }
+
             System.Windows.Rect bounds;
             try
             {
@@ -1474,6 +1494,9 @@ namespace DesktopTwinSessionAgent
                     && ElementCache.TryGetValue(existingId, out existing)
                     && existing.ExpiresUtc > now)
                 {
+                    // RuntimeId 可能被重建后的控件复用；续期时换成本次枚举到的
+                    // 包装对象，避免继续返回已销毁控件的旧引用。
+                    existing.Element = element;
                     existing.ExpiresUtc = now + CacheLifetime;
                     return existingId;
                 }
