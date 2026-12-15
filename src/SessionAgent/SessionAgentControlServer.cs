@@ -1263,6 +1263,24 @@ namespace DesktopTwinSessionAgent
                     "frame_stale",
                     "目标窗口几何已变化，请重新 observe 或截图后再操作。");
             }
+
+            if (HasValue(args, "expectedScreenLeft"))
+            {
+                var expectedScreenLeft = GetInt(args, "expectedScreenLeft", null, null);
+                var expectedScreenTop = GetInt(args, "expectedScreenTop", null, null);
+                var expectedScreenWidth = GetInt(args, "expectedScreenWidth", null, null);
+                var expectedScreenHeight = GetInt(args, "expectedScreenHeight", null, null);
+                var screen = GetVirtualScreen();
+                if (screen.Left != expectedScreenLeft
+                    || screen.Top != expectedScreenTop
+                    || screen.Width != expectedScreenWidth
+                    || screen.Height != expectedScreenHeight)
+                {
+                    throw new AgentOperationException(
+                        "frame_stale",
+                        "分身桌面分辨率或虚拟屏幕位置已变化，请重新 observe 或截图后再操作。");
+                }
+            }
         }
 
         public static object MouseMove(Dictionary<string, object> args)

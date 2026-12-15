@@ -330,6 +330,16 @@ internal sealed partial class McpProtocolHandler
             return "unverifiable";
         }
 
+        // 只有焦点仍在同一窗口、同一元素上，文本变化才能归因于本次输入；
+        // 焦点切到其他输入框时值不同并不代表本次按键生效。
+        var sameTarget = after.State.ForegroundWindowId == before.ForegroundWindowId
+                         && after.State.ElementId is not null
+                         && after.State.ElementId == before.ElementId;
+        if (!sameTarget)
+        {
+            return "unverifiable";
+        }
+
         if (before.Value is not null && after.State.Value is not null)
         {
             return string.Equals(before.Value, after.State.Value, StringComparison.Ordinal)
@@ -337,13 +347,7 @@ internal sealed partial class McpProtocolHandler
                 : "confirmed";
         }
 
-        var focusChanged = after.State.ForegroundWindowId != before.ForegroundWindowId
-                           || after.State.ElementId != before.ElementId
-                           || !string.Equals(
-                               before.Name,
-                               after.State.Name,
-                               StringComparison.Ordinal);
-        return focusChanged ? "confirmed" : "unverifiable";
+        return "unverifiable";
     }
 
     private static bool ContainsExpectedText(string actual, string expected)

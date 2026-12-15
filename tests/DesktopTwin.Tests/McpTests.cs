@@ -1799,6 +1799,274 @@ public sealed class McpProtocolHandlerTests
     }
 
     [Fact]
+    public async Task act按键焦点切换时不会误判为已验证()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_keyboard_key"] = JsonSerializer.SerializeToElement(new { ok = true });
+        var before = JsonSerializer.SerializeToElement(new
+        {
+            info = new
+            {
+                foregroundWindowId = 10,
+                virtualScreen = new { left = 0, top = 0, width = 1280, height = 720 }
+            },
+            focus = new
+            {
+                found = true,
+                element = new { elementId = 5, name = "A", value = "a" }
+            }
+        });
+        var after = JsonSerializer.SerializeToElement(new
+        {
+            info = new
+            {
+                foregroundWindowId = 10,
+                virtualScreen = new { left = 0, top = 0, width = 1280, height = 720 }
+            },
+            focus = new
+            {
+                found = true,
+                element = new { elementId = 6, name = "B", value = "b" }
+            }
+        });
+        bridge.ResultQueues["desktop_get_focus_state"] = new Queue<JsonElement>(new[] { before, after });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_act","arguments":{"windowId":10,"ensureForeground":false,"steps":[{"action":"key","key":"a"}]}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var payload = GetToolPayloadFromResponse(response);
+        Assert.Equal("unverifiable", payload["steps"]![0]!["effect"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task procedure删除校验内容名称且force可清理损坏文件()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "dt-proc-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var path = Path.Combine(directory, "foo.json");
+            File.WriteAllText(path, """{"name":"bar","version":1,"steps":[]}""");
+            var store = new McpProcedureStore(directory);
+            var handler = new McpProtocolHandler(
+                new RecordingBridge(),
+                () => "DesktopTwin.AgentControl.test",
+                procedureStore: store);
+
+            var response = await handler.HandleAsync(JsonNode.Parse("""
+                {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_procedure_delete","arguments":{"name":"foo"}}}
+                """), CancellationToken.None);
+            Assert.True(response!["result"]!["isError"]!.GetValue<bool>());
+            Assert.Equal(
+                "procedure_invalid",
+                response["result"]!["structuredContent"]!["code"]!.GetValue<string>());
+            Assert.True(File.Exists(path));
+
+            var forced = await handler.HandleAsync(JsonNode.Parse("""
+                {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_procedure_delete","arguments":{"name":"foo","force":true}}}
+                """), CancellationToken.None);
+            Assert.False(forced!["result"]!["isError"]!.GetValue<bool>());
+            var payload = GetToolPayloadFromResponse(forced);
+            Assert.True(payload["deleted"]!.GetValue<bool>());
+            Assert.True(payload["forced"]!.GetValue<bool>());
+            Assert.False(File.Exists(path));
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+        }
+    }
+
+    [Fact]
+    public async Task procedure录制无法保存时可放弃()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "dt-rec-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var blocker = Path.Combine(directory, "blocked");
+        File.WriteAllText(blocker, "x");
+        try
+        {
+            var store = new McpProcedureStore(blocker);
+            var handler = new McpProtocolHandler(
+                new RecordingBridge(),
+                () => "DesktopTwin.AgentControl.test",
+                procedureStore: store);
+
+            var start = await handler.HandleAsync(JsonNode.Parse("""
+                {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_procedure_record_start","arguments":{"name":"demo"}}}
+                """), CancellationToken.None);
+            Assert.False(start!["result"]!["isError"]!.GetValue<bool>());
+
+            var recordedAct = await handler.HandleAsync(JsonNode.Parse("""
+                {"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"desktop_act","arguments":{"steps":[{"action":"wait","milliseconds":1}]}}}
+                """), CancellationToken.None);
+            Assert.False(recordedAct!["result"]!["isError"]!.GetValue<bool>());
+
+            var stop = await handler.HandleAsync(JsonNode.Parse("""
+                {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_procedure_record_stop","arguments":{}}}
+                """), CancellationToken.None);
+            Assert.True(stop!["result"]!["isError"]!.GetValue<bool>());
+            Assert.Equal(
+                "procedure_save_failed",
+                stop["result"]!["structuredContent"]!["code"]!.GetValue<string>());
+            Assert.True(stop["result"]!["structuredContent"]!["canDiscard"]!.GetValue<bool>());
+
+            var discard = await handler.HandleAsync(JsonNode.Parse("""
+                {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"desktop_procedure_record_stop","arguments":{"discard":true}}}
+                """), CancellationToken.None);
+            Assert.False(discard!["result"]!["isError"]!.GetValue<bool>());
+            Assert.True(GetToolPayloadFromResponse(discard)["discarded"]!.GetValue<bool>());
+
+            var restart = await handler.HandleAsync(JsonNode.Parse("""
+                {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"desktop_procedure_record_start","arguments":{"name":"demo2"}}}
+                """), CancellationToken.None);
+            Assert.False(restart!["result"]!["isError"]!.GetValue<bool>());
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+        }
+    }
+
+    [Fact]
+    public async Task observe按Unicode码点限制query长度()
+    {
+        var handler = new McpProtocolHandler(new RecordingBridge(), () => "DesktopTwin.AgentControl.test");
+        var request = new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = 1,
+            ["method"] = "tools/call",
+            ["params"] = new JsonObject
+            {
+                ["name"] = "desktop_observe",
+                ["arguments"] = new JsonObject
+                {
+                    ["query"] = string.Concat(Enumerable.Repeat("😀", 201))
+                }
+            }
+        };
+
+        var response = await handler.HandleAsync(request, CancellationToken.None);
+        Assert.NotNull(response!["error"]);
+        Assert.Contains(
+            "200",
+            response["error"]!["message"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task browser_list读取状态失败时不覆盖原文件()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "dt-br-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var statePath = Path.Combine(directory, "browsers.json");
+        File.WriteAllText(statePath, "{ invalid json");
+        try
+        {
+            var handler = new McpProtocolHandler(
+                new RecordingBridge(),
+                () => "DesktopTwin.AgentControl.test",
+                browserStatePath: statePath);
+            var response = await handler.HandleAsync(JsonNode.Parse("""
+                {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_browser_list","arguments":{}}}
+                """), CancellationToken.None);
+
+            Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+            var payload = GetToolPayloadFromResponse(response);
+            Assert.False(payload["statePersisted"]!.GetValue<bool>());
+            Assert.Contains(
+                "读取浏览器状态失败",
+                payload["warnings"]![0]!.GetValue<string>());
+            Assert.Equal("{ invalid json", File.ReadAllText(statePath));
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+        }
+    }
+
+    [Fact]
+    public async Task process_launch等待超时后指标记为失败()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_process_launch"] = JsonSerializer.SerializeToElement(new { processId = 99 });
+        bridge.Results["desktop_window_list"] = JsonSerializer.SerializeToElement(new
+        {
+            windows = Array.Empty<object>(),
+            count = 0
+        });
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+
+        var launch = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_process_launch","arguments":{"target":"C:\\Windows\\System32\\notepad.exe","waitForWindow":{"titleContains":"x"},"waitTimeoutMs":100}}}
+            """), CancellationToken.None);
+        Assert.True(launch!["result"]!["isError"]!.GetValue<bool>());
+
+        var doctor = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_doctor","arguments":{}}}
+            """), CancellationToken.None);
+        var payload = GetToolPayloadFromResponse(doctor!);
+        var stat = payload["metrics"]!["tools"]!.AsArray()
+            .First(node => node!["tool"]!.GetValue<string>() == "desktop_process_launch");
+        Assert.True(stat!["failures"]!.GetValue<long>() >= 1);
+    }
+
+    [Fact]
+    public async Task act后台帧点击把屏幕坐标换算为客户区坐标()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_get_info"] = JsonSerializer.SerializeToElement(new
+        {
+            virtualScreen = new { left = 0, top = 0, width = 1280, height = 720 }
+        });
+        bridge.Results["desktop_window_list"] = JsonSerializer.SerializeToElement(new
+        {
+            windows = new[]
+            {
+                new
+                {
+                    windowId = 10,
+                    title = "测试",
+                    bounds = new { left = 0, top = 0, width = 500, height = 400 },
+                    clientBounds = new { left = 5, top = 30, width = 480, height = 350 }
+                }
+            },
+            count = 1
+        });
+        bridge.Results["desktop_screenshot"] = JsonSerializer.SerializeToElement(new
+        {
+            width = 480,
+            height = 350,
+            left = 5,
+            top = 30,
+            mimeType = "image/png",
+            data = Convert.ToBase64String(new byte[] { 1, 2, 3 })
+        });
+        bridge.Results["desktop_mouse_click"] = JsonSerializer.SerializeToElement(new { ok = true });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var shot = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_screenshot","arguments":{"windowId":10}}}
+            """), CancellationToken.None);
+        var frameId = shot!["result"]!["structuredContent"]!["frameId"]!.GetValue<string>();
+
+        var act = await handler.HandleAsync(JsonNode.Parse(
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"desktop_act\",\"arguments\":{\"frameId\":\""
+            + frameId
+            + "\",\"delivery\":\"background\",\"steps\":[{\"action\":\"click\",\"x\":105,\"y\":130}]}}}"),
+            CancellationToken.None);
+
+        Assert.False(act!["result"]!["isError"]!.GetValue<bool>());
+        var arguments = bridge.ArgumentsByOperation["desktop_mouse_click"];
+        Assert.Equal(100, arguments.GetProperty("x").GetInt32());
+        Assert.Equal(100, arguments.GetProperty("y").GetInt32());
+        Assert.Equal(10, arguments.GetProperty("windowId").GetInt64());
+    }
+
+    [Fact]
     public async Task wait进程查询失败时不会误判已退出()
     {
         var bridge = new RecordingBridge { FailureCode = "agent_timeout" };

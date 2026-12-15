@@ -255,3 +255,21 @@ coderabbit review --committed --base github/main --fresh --agent
 - 停止 MCP 时取消后台终端操作（#39）。
 - smoke 脚本会话归属（#41）。
 - 测试顺序断言（Nitpick）。
+## 第六轮收尾（2026-12-15）
+
+### 已修复
+
+- 按键验证只在同一窗口同一元素上比较文本值；焦点切换返回 `unverifiable`。
+- `desktop_procedure_delete` 默认按加载规则校验文件内容，损坏/改名文件需 `force=true`。
+- 浏览器状态读取失败不再标记已加载，保存改写 `browsers.json.recovery-*`，不覆盖原文件。
+- `desktop_procedure_record_stop` 支持 `discard=true`；保存失败返回 `procedure_save_failed` 和 `canDiscard=true`。
+- 浏览器状态保存/读取失败通过 `statePersisted` 和 `warnings` 告知调用方。
+- 浏览器 `restart=true` 先校验 `browser`/`executablePath`/profile/端口，再关闭旧实例；显式切换浏览器不复用旧可执行文件。
+- 工具调用指标在最终响应生成后记录，启动等待失败计入失败/超时。
+- `observe` 的 `query` 长度按 Unicode 码点计算。
+- 坐标步骤前检查帧 TTL，帧带虚拟屏幕几何时由代理一并复核；后台帧点击先换算为客户区坐标。
+
+### 延后
+
+- 安全类：浏览器默认 `--remote-allow-origins=*`，对所有 Web 来源开放 CDP。
+- `CancelAllTerminalOperations` 仍无调用点（#39 延后），方法暂保留，未接入关停流程。

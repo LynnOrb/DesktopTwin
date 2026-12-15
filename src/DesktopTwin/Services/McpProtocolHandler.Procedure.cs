@@ -1,3 +1,4 @@
+using System.IO;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -79,7 +80,7 @@ internal sealed partial class McpProtocolHandler
                 case "desktop_procedure_record_start":
                     return ProcedureRecordStart(id, arguments);
                 case "desktop_procedure_record_stop":
-                    return ProcedureRecordStop(id);
+                    return ProcedureRecordStop(id, arguments);
                 case "desktop_procedure_list":
                     return ProcedureList(id);
                 case "desktop_procedure_get":
@@ -170,12 +171,12 @@ internal sealed partial class McpProtocolHandler
         }));
     }
 
-    private JsonObject ProcedureRecordStop(JsonNode? id)
+    private JsonObject ProcedureRecordStop(JsonNode? id, JsonObject arguments)
     {
         McpProcedure? procedure;
         lock (_procedureLock)
         {
-            // 先保留录制，保存成功后再清除；保存失败时调用方可以重试。
+            // 先保留录制，保存成功后再清除；保存失败时调用方可以重试或放弃。
             procedure = _recording;
         }
 
@@ -184,6 +185,25 @@ internal sealed partial class McpProtocolHandler
             return Result(id, ToolError(
                 "procedure_not_recording",
                 "当前没有正在录制的流程。"));
+        }
+
+        var discard = arguments["discard"] is not null && ReadBoolean(arguments["discard"]);
+        if (discard)
+        {
+            lock (_procedureLock)
+            {
+                if (ReferenceEquals(_recording, procedure))
+                {
+                    _recording = null;
+                }
+            }
+
+            return Result(id, BuildJsonResult(new JsonObject
+            {
+                ["discarded"] = true,
+                ["name"] = procedure.Name,
+                ["stepCount"] = procedure.Steps.Count
+            }));
         }
 
         if (procedure.Steps.Count == 0)
@@ -202,7 +222,24 @@ internal sealed partial class McpProtocolHandler
                 "没有录到任何可重放步骤。"));
         }
 
-        _procedureStore.Save(procedure);
+        try
+        {
+            _procedureStore.Save(procedure);
+        }
+        catch (Exception exception) when (exception is McpProcedureException
+                                              or IOException
+                                              or UnauthorizedAccessException)
+        {
+            return Result(id, ToolError(
+                "procedure_save_failed",
+                "保存流程失败：" + exception.Message,
+                new JsonObject
+                {
+                    ["canDiscard"] = true,
+                    ["name"] = procedure.Name
+                }));
+        }
+
         lock (_procedureLock)
         {
             // 保存期间可能已开始新的录制，只清除仍然属于本次停止的实例。
@@ -269,6 +306,34 @@ internal sealed partial class McpProtocolHandler
         if (string.IsNullOrWhiteSpace(name))
         {
             return Result(id, ToolError("invalid_arguments", "缺少参数 name。"));
+        }
+
+        var force = arguments["force"] is not null && ReadBoolean(arguments["force"]);
+        if (force)
+        {
+            string? warning = null;
+            try
+            {
+                _procedureStore.Load(name);
+            }
+            catch (McpProcedureException)
+            {
+                warning = "流程文件无法按名称加载，已按文件名强制删除。";
+            }
+
+            var forcedDeleted = _procedureStore.Delete(name, force: true);
+            var forcedPayload = new JsonObject
+            {
+                ["deleted"] = forcedDeleted,
+                ["name"] = name,
+                ["forced"] = true
+            };
+            if (warning is not null)
+            {
+                forcedPayload["warning"] = warning;
+            }
+
+            return Result(id, BuildJsonResult(forcedPayload));
         }
 
         var deleted = _procedureStore.Delete(name);

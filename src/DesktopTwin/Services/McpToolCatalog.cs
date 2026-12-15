@@ -70,9 +70,9 @@ internal static class McpToolCatalog
                 """),
             Tool(
                 "desktop_procedure_record_stop",
-                "Stop the active procedure recording and save it. Returns the procedure name, step count and any warnings about steps that could not be anchored.",
+                "Stop the active procedure recording and save it. Returns the procedure name, step count and any warnings about steps that could not be anchored. Set discard=true to drop the recording without saving when it cannot be saved.",
                 """
-                {"type":"object","properties":{},"additionalProperties":false}
+                {"type":"object","properties":{"discard":{"type":"boolean","default":false}},"additionalProperties":false}
                 """),
             Tool(
                 "desktop_procedure_list",
@@ -88,9 +88,9 @@ internal static class McpToolCatalog
                 """),
             Tool(
                 "desktop_procedure_delete",
-                "Delete a saved procedure file.",
+                "Delete a saved procedure file. Normal deletion validates the file like load does; set force=true to remove damaged or mismatched files by name.",
                 """
-                {"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64}},"required":["name"],"additionalProperties":false}
+                {"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":64},"force":{"type":"boolean","default":false}},"required":["name"],"additionalProperties":false}
                 """),
             Tool(
                 "desktop_procedure_run",

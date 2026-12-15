@@ -297,6 +297,31 @@ internal sealed partial class McpProtocolHandler
 
             if (frame is not null)
             {
+                if (DateTimeOffset.UtcNow - frame.CreatedAt > SnapshotLifetime)
+                {
+                    stepResults.Add(new JsonObject
+                    {
+                        ["index"] = index,
+                        ["action"] = action,
+                        ["ok"] = false,
+                        ["effect"] = "refused",
+                        ["error"] = "截图帧已过期，请重新 observe 或截图。"
+                    });
+                    return Result(id, BuildCompositeResult(
+                        new JsonObject
+                        {
+                            ["steps"] = stepResults,
+                            ["failedStep"] = index,
+                            ["errorCode"] = "frame_expired"
+                        },
+                        null,
+                        null,
+                        0,
+                        0,
+                        isError: true,
+                        errorText: "frame_expired: 截图帧已过期，请重新 observe 或截图。"));
+                }
+
                 var coordinateError = ValidateFrameCoordinates(frame, action, step);
                 if (coordinateError is not null)
                 {
@@ -449,6 +474,13 @@ internal sealed partial class McpProtocolHandler
                 stepArguments["expectedWindowTop"] = frame.WindowTop;
                 stepArguments["expectedWindowWidth"] = frame.WindowWidth;
                 stepArguments["expectedWindowHeight"] = frame.WindowHeight;
+                if (frame.ScreenWidth > 0 && frame.ScreenHeight > 0)
+                {
+                    stepArguments["expectedScreenLeft"] = frame.ScreenLeft;
+                    stepArguments["expectedScreenTop"] = frame.ScreenTop;
+                    stepArguments["expectedScreenWidth"] = frame.ScreenWidth;
+                    stepArguments["expectedScreenHeight"] = frame.ScreenHeight;
+                }
             }
 
             if (stepArguments is not null
@@ -473,6 +505,16 @@ internal sealed partial class McpProtocolHandler
                     }
 
                     stepArguments["windowId"] = clickWindowId.Value;
+                    if (frame is not null
+                        && frame.WindowId == clickWindowId.Value
+                        && ReadInteger(step["x"]) is { } backgroundX
+                        && ReadInteger(step["y"]) is { } backgroundY)
+                    {
+                        // 帧坐标是屏幕坐标，后台点击按窗口客户区坐标解释；
+                        // 减去帧记录的客户区原点，避免静默点到错误位置。
+                        stepArguments["x"] = backgroundX - frame.WindowLeft;
+                        stepArguments["y"] = backgroundY - frame.WindowTop;
+                    }
                 }
             }
 

@@ -41,11 +41,11 @@ internal sealed partial class McpProtocolHandler
         var diffOnly = arguments["diffOnly"] is null
                        || ReadBoolean(arguments["diffOnly"]);
         var query = ReadString(arguments["query"]);
-        if (query is { Length: > 200 })
+        if (query is not null && query.EnumerateRunes().Count() > 200)
         {
             return Result(id, ToolError(
                 "invalid_arguments",
-                "query 最多 200 个字符。"));
+                "query 最多 200 个字符（Unicode 码点）。"));
         }
 
         if (!string.IsNullOrWhiteSpace(query)

@@ -230,13 +230,23 @@ internal sealed class McpProcedureStore
         }
     }
 
-    public bool Delete(string name)
+    public bool Delete(string name, bool force = false)
     {
         ValidateName(name);
         var path = PathFor(name);
         if (!File.Exists(path))
         {
             return false;
+        }
+
+        if (!force)
+        {
+            // 与读取使用同一套校验：内容损坏、名称不一致或超限的文件不能
+            // 通过普通删除悄悄清掉，需要显式 force。
+            if (Load(name) is null)
+            {
+                return false;
+            }
         }
 
         File.Delete(path);

@@ -35,6 +35,7 @@ internal sealed partial class McpProtocolHandler
     private readonly List<BrowserInstance> _browsers = new();
     private readonly string _browserStatePath;
     private bool _browsersLoaded;
+    private string? _browserStateLoadError;
 
     private sealed class BrowserInstance
     {
@@ -149,21 +150,8 @@ internal sealed partial class McpProtocolHandler
             }
         }
 
-        if (restart && existing is not null)
-        {
-            var close = await BrowserCloseCoreAsync(
-                    existing,
-                    force: true,
-                    deleteProfile: false,
-                    cancellationToken)
-                .ConfigureAwait(false);
-            if (close.Error is not null)
-            {
-                return Result(id, ToolError("browser_restart_failed", close.Error));
-            }
-        }
-
-        var browser = ReadString(arguments["browser"])?.ToLowerInvariant()
+        var browserArgument = ReadString(arguments["browser"])?.ToLowerInvariant();
+        var browser = browserArgument
                       ?? existing?.Browser
                       ?? "auto";
         if (browser is not ("auto" or "edge" or "chrome"))
@@ -173,8 +161,17 @@ internal sealed partial class McpProtocolHandler
                 "browser 必须是 auto、edge 或 chrome。"));
         }
 
-        var executablePath = ReadString(arguments["executablePath"])
-                             ?? existing?.ExecutablePath;
+        var explicitExecutablePath = ReadString(arguments["executablePath"]);
+        var canReuseExistingExecutable = existing is not null
+                                         && (browser == "auto"
+                                             || string.Equals(
+                                                 existing.Browser,
+                                                 browser,
+                                                 StringComparison.OrdinalIgnoreCase));
+        var executablePath = explicitExecutablePath
+                             ?? (canReuseExistingExecutable
+                                 ? existing!.ExecutablePath
+                                 : null);
         if (string.IsNullOrWhiteSpace(executablePath))
         {
             var detected = DetectBrowser(browser);
@@ -272,7 +269,8 @@ internal sealed partial class McpProtocolHandler
             urls.Add("about:blank");
         }
 
-        if (port > 0 && IsPortOpen(port))
+        var reusingExistingPort = restart && existing is not null && existing.Port == port;
+        if (port > 0 && !reusingExistingPort && IsPortOpen(port))
         {
             return Result(id, ToolError(
                 "browser_port_in_use",
@@ -284,6 +282,28 @@ internal sealed partial class McpProtocolHandler
             return Result(id, ToolError(
                 "browser_profile_in_use",
                 $"profile 已被另一个运行中的浏览器占用：{profileDir}"));
+        }
+
+        if (restart && existing is not null)
+        {
+            // 所有可预校验项都已通过，才关闭现有实例；校验失败时保留原浏览器。
+            var close = await BrowserCloseCoreAsync(
+                    existing,
+                    force: true,
+                    deleteProfile: false,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (close.Error is not null)
+            {
+                return Result(id, ToolError("browser_restart_failed", close.Error));
+            }
+
+            if (port > 0 && IsPortOpen(port))
+            {
+                return Result(id, ToolError(
+                    "browser_port_in_use",
+                    $"端口 {port} 在关闭旧实例后仍被占用；请改用 port=0 自动分配。"));
+            }
         }
 
         var pipeName = _pipeNameProvider();
@@ -387,6 +407,7 @@ internal sealed partial class McpProtocolHandler
             WebSocketDebuggerUrl = endpoint.Value.WebSocketDebuggerUrl,
             StartedAt = DateTimeOffset.UtcNow
         };
+        string? stateWarning;
         lock (_browserLock)
         {
             EnsureBrowsersLoadedLocked();
@@ -395,10 +416,12 @@ internal sealed partial class McpProtocolHandler
                 instance.BrowserId,
                 StringComparison.Ordinal));
             _browsers.Add(instance);
-            SaveBrowsersLocked();
+            stateWarning = SaveBrowsersLocked();
         }
 
-        return Result(id, BuildJsonResult(BuildBrowserPayload(instance)));
+        var launchResultPayload = BuildBrowserPayload(instance);
+        AddStateSaveWarning(launchResultPayload, stateWarning);
+        return Result(id, BuildJsonResult(launchResultPayload));
     }
 
     private async Task<JsonObject> BrowserListAsync(
@@ -476,6 +499,7 @@ internal sealed partial class McpProtocolHandler
             }
         }
 
+        string? stateWarning = null;
         if (changed)
         {
             lock (_browserLock)
@@ -497,7 +521,18 @@ internal sealed partial class McpProtocolHandler
                     target.ExitedAt = instance.ExitedAt;
                 }
 
-                SaveBrowsersLocked();
+                stateWarning = SaveBrowsersLocked();
+            }
+        }
+        else
+        {
+            lock (_browserLock)
+            {
+                if (!_browsersLoaded)
+                {
+                    stateWarning = "读取浏览器状态失败："
+                                   + (_browserStateLoadError ?? "未知原因");
+                }
             }
         }
 
@@ -507,11 +542,13 @@ internal sealed partial class McpProtocolHandler
             array.Add(BuildBrowserPayload(instance));
         }
 
-        return Result(id, BuildJsonResult(new JsonObject
+        var listPayload = new JsonObject
         {
             ["count"] = array.Count,
             ["browsers"] = array
-        }));
+        };
+        AddStateSaveWarning(listPayload, stateWarning);
+        return Result(id, BuildJsonResult(listPayload));
     }
 
     private async Task<JsonObject> BrowserCloseAsync(
@@ -556,7 +593,7 @@ internal sealed partial class McpProtocolHandler
             return Result(id, ToolError("browser_close_failed", close.Error));
         }
 
-        return Result(id, BuildJsonResult(new JsonObject
+        var closePayload = new JsonObject
         {
             ["browserId"] = instance.BrowserId,
             ["closed"] = true,
@@ -564,10 +601,12 @@ internal sealed partial class McpProtocolHandler
             ["portReleased"] = close.PortReleased,
             ["profileDeleted"] = close.ProfileDeleted,
             ["profileDir"] = instance.ProfileDir
-        }));
+        };
+        AddStateSaveWarning(closePayload, close.StateWarning);
+        return Result(id, BuildJsonResult(closePayload));
     }
 
-    private async Task<(string? Error, bool PortReleased, bool ProfileDeleted)>
+    private async Task<(string? Error, bool PortReleased, bool ProfileDeleted, string? StateWarning)>
         BrowserCloseCoreAsync(
             BrowserInstance instance,
             bool force,
@@ -577,13 +616,13 @@ internal sealed partial class McpProtocolHandler
         var pipeName = _pipeNameProvider();
         if (string.IsNullOrWhiteSpace(pipeName))
         {
-            return ("分身控制通道尚未启动，无法关闭浏览器。", false, false);
+            return ("分身控制通道尚未启动，无法关闭浏览器。", false, false, null);
         }
 
         if (!IsProcessAlive(instance.Pid))
         {
-            MarkBrowserClosed(instance, deleteProfile, out var profileDeleted);
-            return (null, true, profileDeleted);
+            MarkBrowserClosed(instance, deleteProfile, out var profileDeleted, out var stateWarning);
+            return (null, true, profileDeleted, stateWarning);
         }
 
         if (!force)
@@ -635,7 +674,7 @@ internal sealed partial class McpProtocolHandler
 
         if (IsProcessAlive(instance.Pid))
         {
-            return ("浏览器进程仍在运行，无法确认关闭。", false, false);
+            return ("浏览器进程仍在运行，无法确认关闭。", false, false, null);
         }
 
         var portReleased = instance.Port <= 0
@@ -644,8 +683,8 @@ internal sealed partial class McpProtocolHandler
                                    4000,
                                    cancellationToken)
                                .ConfigureAwait(false);
-        MarkBrowserClosed(instance, deleteProfile, out var deleted);
-        return (null, portReleased, deleted);
+        MarkBrowserClosed(instance, deleteProfile, out var deleted, out var closeWarning);
+        return (null, portReleased, deleted, closeWarning);
     }
 
     private static async Task<bool> WaitForPortReleaseAsync(
@@ -670,9 +709,11 @@ internal sealed partial class McpProtocolHandler
     private void MarkBrowserClosed(
         BrowserInstance instance,
         bool deleteProfile,
-        out bool profileDeleted)
+        out bool profileDeleted,
+        out string? stateWarning)
     {
         profileDeleted = false;
+        stateWarning = null;
         if (deleteProfile && !string.IsNullOrWhiteSpace(instance.ProfileDir))
         {
             for (var attempt = 0; attempt < 5; attempt++)
@@ -706,7 +747,7 @@ internal sealed partial class McpProtocolHandler
             {
                 target.State = "closed";
                 target.ExitedAt = DateTimeOffset.UtcNow;
-                SaveBrowsersLocked();
+                stateWarning = SaveBrowsersLocked();
             }
         }
     }
@@ -912,18 +953,21 @@ internal sealed partial class McpProtocolHandler
             return;
         }
 
-        _browsersLoaded = true;
+        if (!File.Exists(_browserStatePath))
+        {
+            _browsersLoaded = true;
+            _browserStateLoadError = null;
+            return;
+        }
+
         try
         {
-            if (!File.Exists(_browserStatePath))
-            {
-                return;
-            }
-
             var json = File.ReadAllText(_browserStatePath);
             var list = JsonSerializer.Deserialize<List<BrowserInstance>>(json, BrowserJson);
             if (list is null)
             {
+                _browserStateLoadError = "浏览器状态文件内容为空或格式无效。";
+                AppLog.Warn("读取浏览器状态失败：内容为空或格式无效。");
                 return;
             }
 
@@ -935,15 +979,25 @@ internal sealed partial class McpProtocolHandler
                     _browsers.Add(instance);
                 }
             }
+
+            _browsersLoaded = true;
+            _browserStateLoadError = null;
         }
         catch (Exception exception)
         {
+            // 读取失败不能标记为已加载，否则下一次保存会用空列表覆盖原文件。
+            _browserStateLoadError = exception.Message;
             AppLog.Warn("读取浏览器状态失败。", exception);
         }
     }
 
-    private void SaveBrowsersLocked()
+    private string? SaveBrowsersLocked()
     {
+        EnsureBrowsersLoadedLocked();
+        var loaded = _browsersLoaded;
+        var targetPath = loaded
+            ? _browserStatePath
+            : _browserStatePath + ".recovery-" + Guid.NewGuid().ToString("N")[..8];
         try
         {
             const int MaxRecordedInstances = 32;
@@ -960,21 +1014,45 @@ internal sealed partial class McpProtocolHandler
                 }
             }
 
-            var directory = Path.GetDirectoryName(_browserStatePath);
+            var directory = Path.GetDirectoryName(targetPath);
             if (!string.IsNullOrWhiteSpace(directory))
             {
                 Directory.CreateDirectory(directory);
             }
 
             var json = JsonSerializer.Serialize(_browsers, BrowserJson);
-            var temporary = _browserStatePath + ".tmp-" + Guid.NewGuid().ToString("N");
+            var temporary = targetPath + ".tmp-" + Guid.NewGuid().ToString("N");
             File.WriteAllText(temporary, json);
-            File.Move(temporary, _browserStatePath, overwrite: true);
+            File.Move(temporary, targetPath, overwrite: true);
+            if (!loaded)
+            {
+                return "浏览器状态文件读取失败（"
+                       + (_browserStateLoadError ?? "未知原因")
+                       + "），未覆盖原文件；本次状态已写入 "
+                       + targetPath
+                       + "。";
+            }
+
+            return null;
         }
         catch (Exception exception)
         {
             AppLog.Warn("保存浏览器状态失败。", exception);
+            return "保存浏览器状态失败：" + exception.Message;
         }
+    }
+
+    private static void AddStateSaveWarning(JsonObject payload, string? warning)
+    {
+        payload["statePersisted"] = warning is null;
+        if (warning is null)
+        {
+            return;
+        }
+
+        var warnings = payload["warnings"] as JsonArray ?? new JsonArray();
+        warnings.Add(warning);
+        payload["warnings"] = warnings;
     }
 
     private static (string Browser, string Path)? DetectBrowser(string browser)

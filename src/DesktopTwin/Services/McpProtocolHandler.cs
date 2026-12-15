@@ -1161,6 +1161,9 @@ internal sealed partial class McpProtocolHandler
                     ["tool"] = "desktop_observe",
                     ["arguments"] = new JsonObject()
                 }),
+            "procedure_save_failed" => (
+                "检查磁盘空间和目录权限后重试，或传 discard=true 放弃本次录制。",
+                (JsonObject?)null),
             _ => (null, (JsonObject?)null)
         };
         if (hint is not null)

@@ -23,21 +23,30 @@ internal sealed partial class McpProtocolHandler
         var started = Stopwatch.GetTimestamp();
         var response = await CallToolAsync(id, parameters, cancellationToken)
             .ConfigureAwait(false);
-        RecordToolCall(
-            toolName,
-            (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
-            response);
+
+        async Task<JsonObject> FinishAsync(JsonObject? arguments, JsonObject finalResponse)
+        {
+            var completed = await CompleteToolAsync(
+                    toolName,
+                    arguments,
+                    finalResponse,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            RecordToolCall(
+                toolName,
+                (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                completed);
+            return completed;
+        }
 
         if (!string.Equals(toolName, "desktop_process_launch", StringComparison.Ordinal)
             || parameters["arguments"] is not JsonObject launchArguments
             || launchArguments["waitForWindow"] is not JsonObject windowCondition
             || IsToolError(response))
         {
-            return await CompleteToolAsync(
-                    toolName,
+            return await FinishAsync(
                     parameters["arguments"] as JsonObject,
-                    response,
-                    cancellationToken)
+                    response)
                 .ConfigureAwait(false);
         }
 
@@ -56,12 +65,7 @@ internal sealed partial class McpProtocolHandler
         var payload = TryReadToolPayload(response);
         if (payload is null)
         {
-            return await CompleteToolAsync(
-                    toolName,
-                    launchArguments,
-                    response,
-                    cancellationToken)
-                .ConfigureAwait(false);
+            return await FinishAsync(launchArguments, response).ConfigureAwait(false);
         }
 
         var launchedProcessId = (int)(ReadInteger(payload["processId"]) ?? 0);
@@ -78,11 +82,9 @@ internal sealed partial class McpProtocolHandler
             payload["window"] = wait.Window.DeepClone();
             payload["waitElapsedMs"] = wait.ElapsedMs;
             payload["windowStable"] = true;
-            return await CompleteToolAsync(
-                    toolName,
+            return await FinishAsync(
                     launchArguments,
-                    RebuildToolResponse(response, payload, isError: false, errorText: null),
-                    cancellationToken)
+                    RebuildToolResponse(response, payload, isError: false, errorText: null))
                 .ConfigureAwait(false);
         }
 
@@ -117,16 +119,14 @@ internal sealed partial class McpProtocolHandler
                 : wait.Window is null
                     ? "window_not_found: 程序已启动，但等待窗口超时。"
                     : "window_not_stable: 程序已启动，但窗口未在超时前达到稳定时长。";
-        return await CompleteToolAsync(
-                toolName,
+        return await FinishAsync(
                 launchArguments,
                 RebuildToolResponse(
                     response,
                     payload,
                     isError: true,
                     errorText: waitMessage
-                               + (wait.Error is null ? string.Empty : " " + wait.Error)),
-                cancellationToken)
+                               + (wait.Error is null ? string.Empty : " " + wait.Error)))
             .ConfigureAwait(false);
     }
 

@@ -70,7 +70,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 `snapshotId` 缓存 5 分钟。`diffFromSnapshotId` 只返回新增/变化/删除的 UIA 元素（`uia.diff=true`，`uia.nodes` 省略）；基础快照过期时返回完整树并附 `warnings`，`diffOnly=false` 可同时返回完整树和增量。`query` 只保留名称、AutomationId、类名或控件类型包含该子串的元素及祖先，不能与 `diffFromSnapshotId` 同用；`collapse` 默认 `true`，同层同控件类型超过 `collapseThreshold`（默认 12）时折叠并在父节点写 `collapsed`；`includeImage=auto` 只在没有 `query`/`diff` 时附带截图。
 
-截图成功后返回 `frameId` 和 `frameTtlMs`（5 分钟）。把 `frameId` 传给 `desktop_act` 时，窗口移动/缩放、分辨率变化或帧过期会返回 `frame_stale`/`frame_expired`；`clickable=false` 表示显式区域截图，或窗口完全在屏幕外时未裁剪（图像是整张桌面）。act 会把帧的窗口客户区几何随每个坐标动作发给代理，代理在投递前复核；多步 act 中途窗口移动也会返回 `frame_stale`，而不是点到旧坐标。
+截图成功后返回 `frameId` 和 `frameTtlMs`（5 分钟）。把 `frameId` 传给 `desktop_act` 时，窗口移动/缩放、分辨率变化或帧过期会返回 `frame_stale`/`frame_expired`；`clickable=false` 表示显式区域截图，或窗口完全在屏幕外时未裁剪（图像是整张桌面）。act 会把帧的窗口客户区几何随每个坐标动作发给代理，代理在投递前复核；多步 act 中途窗口移动也会返回 `frame_stale`，而不是点到旧坐标。每个坐标步骤前还会检查帧 TTL；帧记录了虚拟屏幕几何时一并复核。后台帧点击会把帧的屏幕坐标换算为窗口客户区坐标后再下发。
 
 `desktop_act` 的 `steps` 动作（最多 20 步）：
 
@@ -133,10 +133,10 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
 | `desktop_procedure_record_start` | 开始录制 | `name`；可选 `description`、`overwrite`、`captureText`、`redactPasswords` |
-| `desktop_procedure_record_stop` | 停止并保存 | 无 |
+| `desktop_procedure_record_stop` | 停止并保存；`discard=true` 直接放弃录制 | 可选 `discard`（默认 `false`） |
 | `desktop_procedure_list` | 列出流程 | 无 |
 | `desktop_procedure_get` | 读取流程 JSON | `name` |
-| `desktop_procedure_delete` | 删除流程 | `name` |
+| `desktop_procedure_delete` | 删除流程；普通删除按读取规则校验文件，`force=true` 可按文件名清理损坏文件 | `name`；可选 `force`（默认 `false`） |
 | `desktop_procedure_run` | 执行流程 | `name`；可选 `parameters`、`dryRun`、`speed`、`stopOnUnverified`、`ensureVisible` |
 
 录制范围：`desktop_process_launch`、`desktop_wait_until`、`desktop_window_focus`，以及 `desktop_act` 的 move/click/type/key/hotkey/scroll/drag/mouse_button/invoke/set_value/focus。低层鼠标/键盘、终端、会话、观察/截图不录制。
@@ -159,6 +159,8 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 - `dryRun=true` 只解析锚点，launch 之后才存在的窗口返回 `deferred=true`；
 - `stopOnUnverified=true`（默认）遇到 `unverifiable`/`suspected_noop` 停止；
 - 回放保留步骤的 `delivery`，后台操作仍不抢焦点；
+- 保存失败返回 `procedure_save_failed`（`canDiscard=true`），可重试或传 `discard=true` 放弃录制；
+- 删除流程默认执行与加载相同的校验；文件内容损坏或名称不一致时返回 `procedure_invalid`，传 `force=true` 可按文件名强制删除并带 `forced=true`；
 - 保存到 `%AppData%\DesktopTwin\procedures\<name>.json`；名称限字母、数字、`_`、`-`，最多 64 字符；单文件 1 MiB、最多 200 步；`speed` 范围 0.5–2.0。
 
 ### 会话管理
@@ -333,6 +335,8 @@ desktop_browser_close {"browserId":"br-99d5d996c504","force":true}
 - `port=0` 自动分配；固定端口被占用返回 `browser_port_in_use`；
 - 默认 profile 为 `browser-profiles\default-<browser>`，可保留登录态；被运行中实例占用时回退到 `browser-profiles\<browserId>`；显式 `profileDir` 冲突返回 `browser_profile_in_use`；
 - 最多 8 个运行实例，记录存 `%AppData%\DesktopTwin\browsers.json`；退出进程标记 `exited`；
+- 状态保存/读取失败不会阻断启动或关闭，但响应带 `statePersisted=false` 和 `warnings`；读取失败时不会用空列表覆盖原文件，本次状态改写到 `browsers.json.recovery-*`；
+- `restart=true` 会先校验 `browser`/`executablePath`/profile/端口等配置，再关闭现有实例；显式切换 `browser` 且未传 `executablePath` 时不会复用旧浏览器的可执行文件；
 - `close` 在 `force=false` 时先关主窗口，3 秒后结束进程树；`deleteProfile=true` 在退出后删除目录；返回 `portReleased`、`profileDeleted`；
 - `extraArguments` 不做白名单，与直接执行 `msedge.exe` 等价；`--user-data-dir`/`--remote-debugging-port` 建议只通过 `profileDir`/`port` 设置；
 - **调试端口无认证**：本机任何进程都能控制该浏览器；用完及时 `desktop_browser_close`，不要转发到局域网；
@@ -427,6 +431,7 @@ RDP 子会话中的 SessionAgent（默认管理员）
 | `blocked_by_modal_dialog` | 目标窗口有模态对话框；先处理 `details.dialog` 指向的对话框 |
 | `ambiguous_window_target` | 匹配到多个窗口；用 `processId` 或更精确的 `className`/`titleContains` |
 | `frame_stale` | 帧对应的窗口已移动/缩放或关闭；重新 `desktop_observe` 或截图后再操作 |
+| `procedure_save_failed` | 流程保存失败；检查磁盘/目录权限后重试，或 `desktop_procedure_record_stop(discard=true)` 放弃录制 |
 | `window_offscreen` | 先 `desktop_window_focus(ensureVisible=true)` |
 | `invalid_coordinates` | 坐标超出虚拟屏幕；用 `desktop_status`/`observe` 获取边界 |
 | 截图或输入失败 | 确认未锁屏、不是 UAC 安全桌面，目标未被更高完整性阻止 |
