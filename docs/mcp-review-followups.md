@@ -272,4 +272,4 @@ coderabbit review --committed --base github/main --fresh --agent
 ### 延后
 
 - 安全类：浏览器默认 `--remote-allow-origins=*`，对所有 Web 来源开放 CDP。
-- `CancelAllTerminalOperations` 仍无调用点（#39 延后），方法暂保留，未接入关停流程。
+- `CancelAllTerminalOperations` 无调用点，已删除；停止 MCP 时取消后台终端操作（#39）仍延后。

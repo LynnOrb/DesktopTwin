@@ -348,18 +348,4 @@ internal sealed partial class McpProtocolHandler
             _terminalOperations.Remove(oldestId);
         }
     }
-
-    private void CancelAllTerminalOperations()
-    {
-        lock (_operationLock)
-        {
-            foreach (var operation in _terminalOperations.Values)
-            {
-                if (string.Equals(operation.State, "running", StringComparison.Ordinal))
-                {
-                    operation.Cancellation.Cancel();
-                }
-            }
-        }
-    }
 }
