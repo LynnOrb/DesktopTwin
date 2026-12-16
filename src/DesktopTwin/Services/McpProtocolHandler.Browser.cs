@@ -364,33 +364,79 @@ internal sealed partial class McpProtocolHandler
                 "浏览器已启动，但没有返回进程 ID。"));
         }
 
-        var endpoint = await WaitForBrowserEndpointAsync(
-                profileDir,
-                port,
-                cancellationToken)
-            .ConfigureAwait(false);
+        (int Port, string? Version, string? WebSocketDebuggerUrl)? endpoint;
+        try
+        {
+            endpoint = await WaitForBrowserEndpointAsync(
+                    profileDir,
+                    port,
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // 取消等待时也要清理已经启动的浏览器，不能留下未登记的孤儿进程。
+            var canceledCleanup = await CleanupBrowserProcessAsync(pipeName, pid)
+                .ConfigureAwait(false);
+            AppLog.Warn(
+                "浏览器启动被取消，清理进程 "
+                + pid
+                + "："
+                + (canceledCleanup.Succeeded ? "已结束" : canceledCleanup.Warning));
+            throw;
+        }
+
         if (endpoint is null)
         {
             // 清理不能无限等待，否则启动失败会一直卡在这里。
-            try
+            var cleanup = await CleanupBrowserProcessAsync(pipeName, pid)
+                .ConfigureAwait(false);
+            var failureDetails = new JsonObject
             {
-                using var cleanupCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-                await ExecuteAgentAsync(
-                        pipeName,
-                        "desktop_process_kill_tree",
-                        new JsonObject { ["processId"] = pid },
-                        cleanupCts.Token)
-                    .ConfigureAwait(false);
+                ["browserId"] = browserId,
+                ["pid"] = pid,
+                ["cleanupAttempted"] = cleanup.Attempted,
+                ["cleanupSucceeded"] = cleanup.Succeeded
+            };
+            if (!string.IsNullOrWhiteSpace(cleanup.Warning))
+            {
+                failureDetails["warning"] = cleanup.Warning;
             }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+
+            if (!cleanup.Succeeded)
             {
-                // 清理超时也返回结构化的启动失败，而不是把取消冒泡成 408。
+                // 无法确认终止时保留一条可回收记录，客户端还能用 browser_close 重试。
+                var orphan = new BrowserInstance
+                {
+                    BrowserId = browserId,
+                    Browser = browser == "auto"
+                        ? Path.GetFileNameWithoutExtension(executablePath)
+                        : browser,
+                    ExecutablePath = executablePath,
+                    ProfileDir = profileDir,
+                    Pid = pid,
+                    Port = port,
+                    Headless = headless,
+                    State = "starting",
+                    StartedAt = DateTimeOffset.UtcNow
+                };
+                lock (_browserLock)
+                {
+                    EnsureBrowsersLoadedLocked();
+                    _browsers.RemoveAll(item => string.Equals(
+                        item.BrowserId,
+                        orphan.BrowserId,
+                        StringComparison.Ordinal));
+                    _browsers.Add(orphan);
+                    SaveBrowsersLocked();
+                }
             }
 
             return Result(id, ToolError(
                 "browser_start_failed",
                 "浏览器已启动，但 120 秒内没有开放 CDP 调试端口。"
-                + " profile=" + profileDir));
+                + " profile=" + profileDir,
+                failureDetails));
         }
 
         var instance = new BrowserInstance
@@ -749,6 +795,37 @@ internal sealed partial class McpProtocolHandler
                 target.ExitedAt = DateTimeOffset.UtcNow;
                 stateWarning = SaveBrowsersLocked();
             }
+        }
+    }
+
+    private async Task<(bool Attempted, bool Succeeded, string? Warning)>
+        CleanupBrowserProcessAsync(string pipeName, int pid)
+    {
+        try
+        {
+            using var cleanupCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var cleanup = await ExecuteAgentAsync(
+                    pipeName,
+                    "desktop_process_kill_tree",
+                    new JsonObject { ["processId"] = pid },
+                    cleanupCts.Token)
+                .ConfigureAwait(false);
+            if (!cleanup.Ok)
+            {
+                return (true, false, cleanup.ErrorCode ?? "cleanup_failed");
+            }
+
+            var payload = JsonNode.Parse(cleanup.Result.GetRawText()) as JsonObject;
+            var terminated = payload?["terminated"] is JsonValue terminatedValue
+                             && terminatedValue.TryGetValue<bool>(out var flag)
+                             && flag;
+            return (true, terminated, terminated ? null : "浏览器进程可能仍在运行。");
+        }
+        catch (Exception exception)
+        {
+            return (true, false, exception is OperationCanceledException
+                ? "清理超时。"
+                : exception.Message);
         }
     }
 

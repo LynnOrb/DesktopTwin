@@ -142,6 +142,7 @@ internal sealed class SessionAgentService : IDisposable
     private ChildSessionIdentity? _acceptedLimitedFallbackIdentity;
     private string? _hotkeyArgument;
     private string? _controlPipeArgument;
+    private bool _hasInstalledArguments;
     private readonly Func<string?>? _controlPipeProvider;
 
     /// <summary>连续读心跳失败的次数；成功一次就清零。</summary>
@@ -616,7 +617,13 @@ internal sealed class SessionAgentService : IDisposable
             var currentRun = ReadRunKey();
             var isManagedRun = _manageLegacyDefaultInstallation
                 && IsManagedAgentRunValue(currentRun, AgentPath, _legacyAgentPath);
-            var arguments = BuildAgentArguments();
+            // 安装流程必须使用本次传入的 nextHotkey/nextControlPipe，不能走启动路径的
+            // 动态 provider 回读，避免把未安装成功的参数写进注册信息。
+            var installProcess = Process.GetCurrentProcess();
+            var arguments = BuildAgentArguments(
+                nextHotkey,
+                nextControlPipe,
+                installProcess.SessionId);
             var startupPlan = PlanStartupSynchronization(
                 updateStartupEntry,
                 isManagedRun,
@@ -683,6 +690,7 @@ internal sealed class SessionAgentService : IDisposable
             return false;
         }
 
+        _hasInstalledArguments = true;
         return true;
     }
 
@@ -1911,6 +1919,8 @@ internal sealed class SessionAgentService : IDisposable
             }
         }
 
+        _hasInstalledArguments = false;
+        _controlPipeArgument = null;
         return true;
     }
 
@@ -2053,39 +2063,28 @@ internal sealed class SessionAgentService : IDisposable
     /// </summary>
     private string? ResolveControlPipeForLaunch()
     {
+        // 已成功安装过参数时，启动路径必须沿用已安装快照；否则更新失败回滚后，
+        // 看门狗会把未落地的新管道传给旧代理，导致 MCP 永久连接失败。
+        if (_hasInstalledArguments)
+        {
+            return _controlPipeArgument;
+        }
+
         if (_controlPipeProvider is null)
         {
             return _controlPipeArgument;
         }
 
-        string? current;
         try
         {
-            current = _controlPipeProvider();
+            var current = _controlPipeProvider();
+            return string.IsNullOrWhiteSpace(current) ? null : current;
         }
         catch (Exception exception)
         {
             AppLog.Warn("读取当前 MCP 控制管道失败，沿用上次安装参数。", exception);
             return _controlPipeArgument;
         }
-
-        current = string.IsNullOrWhiteSpace(current) ? null : current;
-        if (!string.Equals(current, _controlPipeArgument, StringComparison.Ordinal))
-        {
-            AppLog.Warn("拉起代理时控制管道与安装参数不一致，使用当前 MCP 设置。");
-            _controlPipeArgument = current;
-        }
-
-        return _controlPipeArgument;
-    }
-
-    private string BuildAgentArguments()
-    {
-        var process = Process.GetCurrentProcess();
-        return BuildAgentArguments(
-            _hotkeyArgument,
-            ResolveControlPipeForLaunch(),
-            process.SessionId);
     }
 
     /// <summary>

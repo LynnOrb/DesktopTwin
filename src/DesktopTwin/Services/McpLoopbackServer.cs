@@ -140,6 +140,15 @@ internal sealed class McpLoopbackServer : IDisposable
 
         try
         {
+            try
+            {
+                _handler.CancelAllTerminalOperations();
+            }
+            catch (Exception exception)
+            {
+                AppLog.Warn("取消后台终端操作失败。", exception);
+            }
+
             cancellation?.Cancel();
             if (listener is not null)
             {

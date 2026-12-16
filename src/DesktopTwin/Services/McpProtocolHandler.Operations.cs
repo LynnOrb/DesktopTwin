@@ -324,28 +324,83 @@ internal sealed partial class McpProtocolHandler
     private void PurgeTerminalOperationsLocked()
     {
         var now = DateTimeOffset.UtcNow;
-        while (_terminalOperationOrder.Count > 0)
+        var remove = new HashSet<string>();
+        var completedIds = new List<string>();
+        var runningCount = 0;
+        foreach (var pair in _terminalOperations)
         {
-            var oldestId = _terminalOperationOrder.Peek();
-            if (!_terminalOperations.TryGetValue(oldestId, out var oldest))
+            var operation = pair.Value;
+            if (string.Equals(operation.State, "running", StringComparison.Ordinal))
             {
-                _terminalOperationOrder.Dequeue();
+                runningCount++;
                 continue;
             }
 
-            if (string.Equals(oldest.State, "running", StringComparison.Ordinal))
+            if (now - (operation.CompletedAt ?? operation.CreatedAt) > TerminalOperationLifetime)
             {
-                break;
+                remove.Add(pair.Key);
             }
-
-            if (now - (oldest.CompletedAt ?? oldest.CreatedAt) <= TerminalOperationLifetime
-                && _terminalOperations.Count <= MaxRetainedTerminalOperations)
+            else
             {
-                break;
+                completedIds.Add(pair.Key);
             }
+        }
 
-            _terminalOperationOrder.Dequeue();
-            _terminalOperations.Remove(oldestId);
+        // 运行中的队首不能阻挡后面已完成记录的清理；总保留数仍按总上限约束。
+        var maxCompleted = Math.Max(0, MaxRetainedTerminalOperations - runningCount);
+        if (completedIds.Count > maxCompleted)
+        {
+            var excess = completedIds
+                .OrderBy(id => _terminalOperations[id].CompletedAt
+                               ?? _terminalOperations[id].CreatedAt)
+                .Take(completedIds.Count - maxCompleted);
+            foreach (var id in excess)
+            {
+                remove.Add(id);
+            }
+        }
+
+        foreach (var id in remove)
+        {
+            _terminalOperations.Remove(id);
+        }
+
+        if (remove.Count == 0)
+        {
+            return;
+        }
+
+        var kept = new Queue<string>();
+        while (_terminalOperationOrder.Count > 0)
+        {
+            var id = _terminalOperationOrder.Dequeue();
+            if (_terminalOperations.ContainsKey(id))
+            {
+                kept.Enqueue(id);
+            }
+        }
+
+        while (kept.Count > 0)
+        {
+            _terminalOperationOrder.Enqueue(kept.Dequeue());
+        }
+    }
+
+    /// <summary>
+    /// 停止 MCP 服务时取消所有仍在运行的异步终端操作。只触发取消请求，
+    /// 不等待进程树退出；进程树由 host 侧按自身超时结束。
+    /// </summary>
+    internal void CancelAllTerminalOperations()
+    {
+        lock (_operationLock)
+        {
+            foreach (var operation in _terminalOperations.Values)
+            {
+                if (string.Equals(operation.State, "running", StringComparison.Ordinal))
+                {
+                    operation.Cancellation.Cancel();
+                }
+            }
         }
     }
 }

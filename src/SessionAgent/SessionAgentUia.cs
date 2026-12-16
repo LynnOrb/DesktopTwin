@@ -1461,6 +1461,9 @@ namespace DesktopTwinSessionAgent
 
         private static int AddToCache(AutomationElement element)
         {
+            // RuntimeId 是 COM 调用，提供程序异常时可能长时间不返回；
+            // 必须在全局缓存锁之外读取，避免一个坏控件锁死所有 UIA 调用。
+            var runtimeKey = GetRuntimeKey(element);
             lock (Sync)
             {
                 var now = DateTime.UtcNow;
@@ -1476,7 +1479,6 @@ namespace DesktopTwinSessionAgent
                 // UIA 每次遍历可能返回不同的 AutomationElement 包装对象，
                 // 但 RuntimeId 对同一 UI 元素稳定。优先按 RuntimeId 复用 ID，
                 // 让 observe 返回的 ref 在多次读取之间保持稳定。
-                var runtimeKey = GetRuntimeKey(element);
                 int existingId;
                 CacheEntry existing;
                 if (runtimeKey != null
@@ -1570,9 +1572,9 @@ namespace DesktopTwinSessionAgent
 
         private static int GetCachedId(AutomationElement element)
         {
+            var runtimeKey = GetRuntimeKey(element);
             lock (Sync)
             {
-                var runtimeKey = GetRuntimeKey(element);
                 int existingId;
                 if (runtimeKey != null
                     && RuntimeIndex.TryGetValue(runtimeKey, out existingId))

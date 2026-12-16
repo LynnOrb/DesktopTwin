@@ -272,4 +272,21 @@ coderabbit review --committed --base github/main --fresh --agent
 ### 延后
 
 - 安全类：浏览器默认 `--remote-allow-origins=*`，对所有 Web 来源开放 CDP。
-- `CancelAllTerminalOperations` 无调用点，已删除；停止 MCP 时取消后台终端操作（#39）仍延后。
+- `CancelAllTerminalOperations` 无调用点，已删除；停止 MCP 时取消后台终端操作（#39）已在第七轮重新接入修复。
+## 第七轮稳定性收尾（2026-12-16）
+
+### 已修复
+
+- `KillProcessTree` 的 `taskkill` 输出改为异步并发读取 + 有界等待，超时不再永久阻塞代理控制线程。
+- `keyboard_key` 的 `press` 组合总时长限制为 20 秒，避免长时间占住控制线程。
+- UIA `GetRuntimeId` 移出全局缓存锁；UIA 超时后进入 15 秒熔断，挂起任务结束后自动恢复。
+- MCP 服务停止时取消运行中的异步终端操作（#39）。
+- 终端完成记录清理不再被运行中的队首阻挡（#85）。
+- 浏览器启动取消/超时统一清理进程，返回 `pid`/`cleanupSucceeded`；清理失败时保留 `starting` 记录供 `browser_close` 回收。
+- `SessionAgentService` 区分已安装参数与启动前读取；安装失败回滚后看门狗不再用未落地管道覆盖安装记录。
+
+### 仍延后
+
+- 代理控制通道改为并发连接 + 独立 STA InputWorker + 请求级 deadline/cancel（结构性改造，见第七轮讨论）。
+- 控制线程独立心跳与宿主自动重启代理（当前仍依赖进程心跳）。
+- 安全类延后项保持不变。

@@ -228,7 +228,7 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 | `desktop_keyboard_key` | 按下、松开或按住一个键 | `key`；可选 `action`、`repeat`、`holdMs`、`windowId`、`activate` |
 | `desktop_keyboard_hotkey` | 发送组合键 | `keys`；可选 `holdMs`、`windowId`、`activate` |
 
-`keyboard_key` 的 `action` 为 `press`（默认）/`down`/`up`，`repeat` 1–100。热键最后一项是主键，不能是修饰键，例如 `["ctrl","shift","esc"]`、`["alt","f4"]`。`keyboard_type` 单次最多 100,000 字符。
+`keyboard_key` 的 `action` 为 `press`（默认）/`down`/`up`，`repeat` 1–100；`press` 时 `repeat` 与 `holdMs` 的组合总时长上限 20 秒。热键最后一项是主键，不能是修饰键，例如 `["ctrl","shift","esc"]`、`["alt","f4"]`。`keyboard_type` 单次最多 100,000 字符。
 
 `keyboard_type` 的 `mode`：
 
@@ -293,7 +293,8 @@ desktop_terminal_stop {"operationId":"op-...","waitMs":2000}
 ```
 
 - 同时最多 10 个后台终端操作；
-- 完成后保留 10 分钟，最多 32 个；
+- 完成后保留 10 分钟，最多 32 个；运行中的队首不会阻止后面已完成记录被清理；
+- 停止 MCP 服务时会向运行中的后台终端操作发出取消请求；只取消请求，不等待进程树退出；
 - `terminal_stop` 只取消 `async=true` 的操作，并请求结束进程树；返回 `cleanup=requested`/`pending`；
 - 同步 `terminal_exec` 没有 operationId，不能从另一个请求停止；
 - 应用退出时无法保证子会话命令已清理，重要任务请用较短 `timeoutMs` 并主动 `terminal_stop`。
@@ -331,7 +332,7 @@ desktop_browser_close {"browserId":"br-99d5d996c504","force":true}
 ```
 
 - 启动参数：`--remote-debugging-port=0 --user-data-dir=<profile> --remote-allow-origins=* --no-first-run --no-default-browser-check`；`headless=false` 显示窗口；
-- 等待 `DevToolsActivePort` 并校验 `/json/version`，最多 120 秒；超时返回 `browser_start_failed` 并结束进程树；
+- 等待 `DevToolsActivePort` 并校验 `/json/version`，最多 120 秒；超时或取消会尝试结束进程树并返回 `browser_start_failed`（带 `pid`、`cleanupSucceeded`）；清理失败时保留 `browserId` 的 `starting` 记录，可用 `browser_close` 重试；
 - `port=0` 自动分配；固定端口被占用返回 `browser_port_in_use`；
 - 默认 profile 为 `browser-profiles\default-<browser>`，可保留登录态；被运行中实例占用时回退到 `browser-profiles\<browserId>`；显式 `profileDir` 冲突返回 `browser_profile_in_use`；
 - 最多 8 个运行实例，记录存 `%AppData%\DesktopTwin\browsers.json`；退出进程标记 `exited`；

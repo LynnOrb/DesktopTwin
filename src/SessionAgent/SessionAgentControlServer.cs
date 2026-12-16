@@ -34,7 +34,9 @@ namespace DesktopTwinSessionAgent
         private const int HandshakeTimeoutMilliseconds = 15000;
         private const int FrameTimeoutMilliseconds = 15000;
         private const int MaxPendingUiaTasks = 2;
+        private const int UiaCooldownMilliseconds = 15000;
         private static int _pendingUiaTasks;
+        private static long _uiaUnhealthyUntil;
         private readonly string _pipeName;
         private readonly int _hostSessionId;
         private readonly Action<string> _log;
@@ -544,6 +546,15 @@ namespace DesktopTwinSessionAgent
             // UIA 提供程序可能在 Invoke() 里打开模态窗口并无限等待。
             // 把调用隔离到独立线程，管道线程只做有界等待，超时后仍能
             // 处理后续键鼠请求。超时的操作不自动重试。
+            // 超时后进入短暂熔断，避免用户连续调用时反复堆积阻塞线程。
+            var unhealthyUntil = Interlocked.Read(ref _uiaUnhealthyUntil);
+            if (unhealthyUntil > Stopwatch.GetTimestamp())
+            {
+                throw new AgentOperationException(
+                    "uia_timeout",
+                    "UIA 提供程序近期无响应，正在熔断；请稍后重试或重启代理。");
+            }
+
             if (Interlocked.Increment(ref _pendingUiaTasks) > MaxPendingUiaTasks)
             {
                 Interlocked.Decrement(ref _pendingUiaTasks);
@@ -568,7 +579,14 @@ namespace DesktopTwinSessionAgent
             }
 
             task.ContinueWith(
-                finished => Interlocked.Decrement(ref _pendingUiaTasks),
+                finished =>
+                {
+                    var remaining = Interlocked.Decrement(ref _pendingUiaTasks);
+                    if (remaining <= 0)
+                    {
+                        Interlocked.Exchange(ref _uiaUnhealthyUntil, 0);
+                    }
+                },
                 CancellationToken.None,
                 TaskContinuationOptions.ExecuteSynchronously,
                 TaskScheduler.Default);
@@ -585,6 +603,10 @@ namespace DesktopTwinSessionAgent
 
             if (!completed)
             {
+                Interlocked.Exchange(
+                    ref _uiaUnhealthyUntil,
+                    Stopwatch.GetTimestamp()
+                    + (long)(UiaCooldownMilliseconds * (double)Stopwatch.Frequency / 1000.0));
                 throw new AgentOperationException(
                     "uia_timeout",
                     "UIA 操作在 10 秒内未返回；已停止等待，请勿自动重试可能已生效的操作。");
@@ -1880,6 +1902,19 @@ namespace DesktopTwinSessionAgent
             var action = GetString(args, "action", false) ?? "press";
             var repeat = HasValue(args, "repeat") ? GetInt(args, "repeat", 1, 100) : 1;
             var holdMs = HasValue(args, "holdMs") ? GetInt(args, "holdMs", 0, 5000) : 0;
+            if (String.Equals(action, "press", StringComparison.OrdinalIgnoreCase))
+            {
+                // 控制线程串行处理所有请求；给组合按键设总时长上限，避免长时间占住
+                // 控制通道导致后续 MCP 请求全部超时。
+                var estimatedTotalMs = (long)repeat * (holdMs + 40L);
+                if (estimatedTotalMs > 20000L)
+                {
+                    throw new AgentOperationException(
+                        "invalid_arguments",
+                        "按键总时长超过 20 秒上限；请减少 repeat/holdMs。");
+                }
+            }
+
             var virtualKey = ResolveKey(key, true);
             var extended = ExtendedKeys.Contains(virtualKey);
             PrepareKeyboardTarget(args);
@@ -2721,8 +2756,16 @@ namespace DesktopTwinSessionAgent
                 {
                     if (killer != null)
                     {
-                        output = killer.StandardOutput.ReadToEnd()
-                                 + killer.StandardError.ReadToEnd();
+                        // 同步 ReadToEnd 会在输出流不关闭时永久阻塞控制线程；
+                        // 改为并发异步读取并共用有界截止时间。
+                        var stdoutTask = killer.StandardOutput.ReadToEndAsync();
+                        var stderrTask = killer.StandardError.ReadToEndAsync();
+                        stdoutTask.ContinueWith(
+                            delegate(Task<string> t) { var ignored = t.Exception; },
+                            TaskContinuationOptions.OnlyOnFaulted);
+                        stderrTask.ContinueWith(
+                            delegate(Task<string> t) { var ignored = t.Exception; },
+                            TaskContinuationOptions.OnlyOnFaulted);
                         if (!killer.WaitForExit(8000))
                         {
                             try
@@ -2732,9 +2775,47 @@ namespace DesktopTwinSessionAgent
                             catch (Exception)
                             {
                             }
+
+                            killer.WaitForExit(2000);
                         }
 
-                        exitCode = killer.ExitCode;
+                        var readCompleted = false;
+                        try
+                        {
+                            readCompleted = Task.WaitAll(
+                                new Task[] { stdoutTask, stderrTask },
+                                2000);
+                        }
+                        catch (AggregateException)
+                        {
+                        }
+
+                        if (readCompleted)
+                        {
+                            try
+                            {
+                                output = stdoutTask.Result + stderrTask.Result;
+                            }
+                            catch (Exception)
+                            {
+                                output = "读取进程树清理输出失败。";
+                            }
+                        }
+                        else
+                        {
+                            output = "进程树清理输出读取超时。";
+                        }
+
+                        try
+                        {
+                            if (killer.HasExited)
+                            {
+                                exitCode = killer.ExitCode;
+                            }
+                        }
+                        catch (Exception)
+                        {
+                        }
                     }
                 }
             }
