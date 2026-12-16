@@ -390,16 +390,22 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
         // 存储尺寸是 DIP，工作区是物理像素，这里先换算再交给 EnsureVisiblePosition。
         var targetWidth = windowBounds.Width;
         var targetHeight = windowBounds.Height;
-        if (restoreSize
-            && storedPosition is { Width: { } storedWidth, Height: { } storedHeight }
-            && double.IsFinite(storedWidth)
-            && double.IsFinite(storedHeight))
+        if (restoreSize && storedPosition is not null)
         {
+            // 宽度和高度各自独立判断，必须与后面逐轴恢复的条件一致；
+            // 只保存一侧尺寸的旧配置/手改配置不能按当前窗口的另一侧尺寸做可见性判断。
             var dpi = VisualTreeHelper.GetDpi(_window);
-            targetWidth = Math.Max(1, (int)Math.Round(
-                Math.Clamp(storedWidth, _window.MinWidth, _window.MaxWidth) * dpi.DpiScaleX));
-            targetHeight = Math.Max(1, (int)Math.Round(
-                Math.Clamp(storedHeight, _window.MinHeight, _window.MaxHeight) * dpi.DpiScaleY));
+            if (storedPosition.Width is { } storedWidth && double.IsFinite(storedWidth))
+            {
+                targetWidth = Math.Max(1, (int)Math.Round(
+                    Math.Clamp(storedWidth, _window.MinWidth, _window.MaxWidth) * dpi.DpiScaleX));
+            }
+
+            if (storedPosition.Height is { } storedHeight && double.IsFinite(storedHeight))
+            {
+                targetHeight = Math.Max(1, (int)Math.Round(
+                    Math.Clamp(storedHeight, _window.MinHeight, _window.MaxHeight) * dpi.DpiScaleY));
+            }
         }
 
         if (storedPosition?.Monitor is { } monitor
