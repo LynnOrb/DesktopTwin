@@ -45,6 +45,7 @@ internal sealed class SessionAgentService : IDisposable
     private const string AgentResourceName = "DesktopTwin.Agent.exe";
     private const string RequestFileName = "uu-switch-request.json";
     private const string HeartbeatFileName = "session-agent-heartbeat.txt";
+    private const string ControlHeartbeatFileName = "session-agent-control-heartbeat.txt";
     private const string AgentLogFileName = "session-agent.log";
 
     /// <summary>
@@ -65,6 +66,12 @@ internal sealed class SessionAgentService : IDisposable
     /// 心跳超过这个年龄就当代理卡住了。代理每 2 秒写一次，容错 15 次。
     /// </summary>
     private static readonly TimeSpan HeartbeatFreshWindow = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// 控制面心跳超过这个年龄就认定控制通道卡死。代理控制线程每 2 秒刷新，
+    /// 单个请求/输入超过 45 秒时停止刷新。
+    /// </summary>
+    private static readonly TimeSpan ControlHeartbeatFreshWindow = TimeSpan.FromSeconds(60);
 
     /// <summary>
     /// 心跳最多每 2 秒读一次：状态轮询是 500ms 一次，每次开文件既浪费又增加冲突概率。
@@ -151,6 +158,11 @@ internal sealed class SessionAgentService : IDisposable
     /// <summary>心跳读取结果缓存（2 秒）。</summary>
     private long _lastHeartbeatCheckTicks = -100_000;
     private bool _lastHeartbeatFresh;
+
+    /// <summary>控制面心跳读取失败次数与缓存。</summary>
+    private int _consecutiveControlHeartbeatReadFailures;
+    private long _lastControlHeartbeatCheckTicks = -100_000;
+    private bool _lastControlHeartbeatFresh;
 
     /// <summary>进程探测结果缓存（3 秒）。</summary>
     private long _lastAgentProbeTicks = -100_000;
@@ -424,6 +436,11 @@ internal sealed class SessionAgentService : IDisposable
     /// 心跳文件路径。
     /// </summary>
     public string HeartbeatPath => Path.Combine(_dataDirectory, HeartbeatFileName);
+
+    /// <summary>
+    /// 控制面心跳文件路径。
+    /// </summary>
+    public string ControlHeartbeatPath => Path.Combine(_dataDirectory, ControlHeartbeatFileName);
 
     /// <summary>
     /// 释放并验证替代资源管理器的外壳门卫。该动作与热键、MCP 是否启用无关：
@@ -1064,7 +1081,40 @@ internal sealed class SessionAgentService : IDisposable
             return false;
         }
 
-        return IsHeartbeatFresh();
+        if (!IsHeartbeatFresh())
+        {
+            return false;
+        }
+
+        // 仅当安装了 MCP 控制管道时才要求控制心跳；纯热键代理没有控制服务器。
+        return string.IsNullOrWhiteSpace(_controlPipeArgument)
+               || IsControlHeartbeatFresh();
+    }
+
+    /// <summary>
+    /// 进程心跳仍新鲜但控制面心跳已过期：说明代理进程活着，控制线程/输入
+    /// 队列可能卡死。此时应允许结束旧进程并重启，而不是像普通心跳停滞那样跳过。
+    /// </summary>
+    public bool ShouldRestartUnresponsiveAgent()
+    {
+        if (_disposed
+            || string.IsNullOrWhiteSpace(_controlPipeArgument)
+            || !HasLiveAgentProcess())
+        {
+            return false;
+        }
+
+        if (!IsHeartbeatFresh())
+        {
+            return false;
+        }
+
+        return !IsControlHeartbeatFresh();
+    }
+
+    public void RequestRestart()
+    {
+        NeedsRestart = true;
     }
 
     /// <summary>
@@ -1752,6 +1802,49 @@ internal sealed class SessionAgentService : IDisposable
         return age >= TimeSpan.Zero && age < HeartbeatFreshWindow;
     }
 
+    private bool IsControlHeartbeatFresh()
+    {
+        var now = Environment.TickCount64;
+        if (now - _lastControlHeartbeatCheckTicks < (long)HeartbeatCheckInterval.TotalMilliseconds)
+        {
+            return _lastControlHeartbeatFresh;
+        }
+
+        _lastControlHeartbeatCheckTicks = now;
+        _lastControlHeartbeatFresh = ProbeControlHeartbeat();
+        return _lastControlHeartbeatFresh;
+    }
+
+    private bool ProbeControlHeartbeat()
+    {
+        long unixSeconds;
+        try
+        {
+            using var stream = new FileStream(
+                ControlHeartbeatPath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            if (!long.TryParse(reader.ReadToEnd().Trim(), out unixSeconds))
+            {
+                _consecutiveControlHeartbeatReadFailures = 0;
+                return false;
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            _consecutiveControlHeartbeatReadFailures++;
+            AppLog.Info(
+                $"读取分身端控制心跳失败（第 {_consecutiveControlHeartbeatReadFailures} 次）：{exception.Message}");
+            return _consecutiveControlHeartbeatReadFailures < HeartbeatReadFailureLimit;
+        }
+
+        _consecutiveControlHeartbeatReadFailures = 0;
+        var age = DateTimeOffset.UtcNow - DateTimeOffset.FromUnixTimeSeconds(unixSeconds);
+        return age >= TimeSpan.Zero && age < ControlHeartbeatFreshWindow;
+    }
+
     /// <summary>
     /// 启动项隔离期间停用热键/MCP 时，只停止当前子会话中精确匹配的代理。
     /// 不创建、不删除、不改写任何启动项或代理文件；当前根本没有子会话时是安全的空操作。
@@ -1906,6 +1999,7 @@ internal sealed class SessionAgentService : IDisposable
 
         TryDelete(RequestPath);
         TryDelete(HeartbeatPath);
+        TryDelete(ControlHeartbeatPath);
         TryDelete(Path.Combine(_dataDirectory, AgentLogFileName));
 
         if (removeShellGate && _manageLegacyDefaultInstallation)

@@ -1989,6 +1989,38 @@ public sealed class McpProtocolHandlerTests
     }
 
     [Fact]
+    public async Task browser_list读取成功后清理旧恢复文件()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "dt-br2-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var statePath = Path.Combine(directory, "browsers.json");
+        var recovery = statePath + ".recovery-old";
+        var currentRecovery = statePath + ".recovery";
+        File.WriteAllText(statePath, "[]");
+        File.WriteAllText(recovery, "old");
+        File.WriteAllText(currentRecovery, "old");
+        try
+        {
+            var handler = new McpProtocolHandler(
+                new RecordingBridge(),
+                () => "DesktopTwin.AgentControl.test",
+                browserStatePath: statePath);
+            var response = await handler.HandleAsync(JsonNode.Parse("""
+                {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_browser_list","arguments":{}}}
+                """), CancellationToken.None);
+
+            Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+            Assert.False(File.Exists(recovery));
+            Assert.False(File.Exists(currentRecovery));
+            Assert.Equal("[]", File.ReadAllText(statePath));
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+        }
+    }
+
+    [Fact]
     public async Task process_launch等待超时后指标记为失败()
     {
         var bridge = new RecordingBridge();

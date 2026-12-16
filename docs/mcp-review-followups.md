@@ -261,7 +261,7 @@ coderabbit review --committed --base github/main --fresh --agent
 
 - 按键验证只在同一窗口同一元素上比较文本值；焦点切换返回 `unverifiable`。
 - `desktop_procedure_delete` 默认按加载规则校验文件内容，损坏/改名文件需 `force=true`。
-- 浏览器状态读取失败不再标记已加载，保存改写 `browsers.json.recovery-*`，不覆盖原文件。
+- 浏览器状态读取失败不再标记已加载，保存改写 `browsers.json.recovery`，不覆盖原文件。
 - `desktop_procedure_record_stop` 支持 `discard=true`；保存失败返回 `procedure_save_failed` 和 `canDiscard=true`。
 - 浏览器状态保存/读取失败通过 `statePersisted` 和 `warnings` 告知调用方。
 - 浏览器 `restart=true` 先校验 `browser`/`executablePath`/profile/端口，再关闭旧实例；显式切换浏览器不复用旧可执行文件。
@@ -285,8 +285,24 @@ coderabbit review --committed --base github/main --fresh --agent
 - 浏览器启动取消/超时统一清理进程，返回 `pid`/`cleanupSucceeded`；清理失败时保留 `starting` 记录供 `browser_close` 回收。
 - `SessionAgentService` 区分已安装参数与启动前读取；安装失败回滚后看门狗不再用未落地管道覆盖安装记录。
 
+### 仍延后（已在第八轮完成）
+
+- 代理控制通道改为并发连接 + 独立 STA InputWorker + 请求级 deadline/cancel（见第八轮）。
+- 控制线程独立心跳与宿主自动重启代理（见第八轮）。
+- 安全类延后项保持不变。
+
+## 第八轮结构性稳定性改造（2026-12-16）
+
+### 已落地
+
+- 代理控制管道支持最多 16 个并发连接，每个连接独立鉴权/读帧/处理；只读查询不再被输入请求阻塞。
+- 新增 STA InputWorker（容量 16 的有界队列）：键鼠、键盘、剪贴板、窗口聚焦/关闭串行执行；队列满返回 `input_busy`。
+- 请求协议增加 `deadlineMs`；输入/进程/UIA 操作有截止时间；宿主取消时 best-effort 发送 `desktop_cancel_request`，代理通过 active request 表取消对应操作。
+- 输入循环检查取消/截止时间，取消时停止后续按键并在 `finally` 释放按键/鼠标按钮。
+- 代理每 2 秒写 `session-agent-control-heartbeat.txt`；请求或输入任务持续超过 45 秒时停止刷新。
+- 宿主 `SessionAgentService` 同时检查进程心跳与控制心跳（60 秒窗口）；进程心跳正常但控制心跳过期时标记重启，`EnsureSessionAgentRunning` 重启代理。
+- 浏览器恢复文件固定为 `browsers.json.recovery`，加载成功后清理旧 recovery 文件，避免长期累计。
+
 ### 仍延后
 
-- 代理控制通道改为并发连接 + 独立 STA InputWorker + 请求级 deadline/cancel（结构性改造，见第七轮讨论）。
-- 控制线程独立心跳与宿主自动重启代理（当前仍依赖进程心跳）。
-- 安全类延后项保持不变。
+- 安全类延后项（密码脱敏、CDP origins、浏览器 PID/profile 所有权、焦点 TOCTOU 等）保持不变。

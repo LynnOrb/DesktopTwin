@@ -3265,6 +3265,14 @@ public partial class MainWindowViewModel : ObservableObject
 
                 Interlocked.Exchange(ref _lastAgentStartTicks, now);
 
+                // 进程还在但控制心跳过期：允许结束旧进程并重启，避免控制线程卡死后
+                // 一直跳过重启导致 MCP 永久超时。
+                if (!_sessionAgent.NeedsRestart && _sessionAgent.ShouldRestartUnresponsiveAgent())
+                {
+                    AppLog.Warn("分身端控制心跳过期，准备重启代理。");
+                    _sessionAgent.RequestRestart();
+                }
+
                 // 进程还在就别再拉一个：新代理抢不到互斥体会立刻退出，除了多一条日志什么也做不到。
                 if (!_sessionAgent.NeedsRestart && _sessionAgent.HasLiveAgentProcess())
                 {

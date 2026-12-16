@@ -1023,6 +1023,33 @@ internal sealed partial class McpProtocolHandler
         return payload;
     }
 
+    private void TryCleanupBrowserRecoveryFiles()
+    {
+        try
+        {
+            var directory = Path.GetDirectoryName(_browserStatePath);
+            if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
+            {
+                return;
+            }
+
+            var prefix = Path.GetFileName(_browserStatePath) + ".recovery";
+            foreach (var file in Directory.EnumerateFiles(directory, prefix + "*"))
+            {
+                try
+                {
+                    File.Delete(file);
+                }
+                catch (Exception)
+                {
+                }
+            }
+        }
+        catch (Exception)
+        {
+        }
+    }
+
     private void EnsureBrowsersLoadedLocked()
     {
         if (_browsersLoaded)
@@ -1034,6 +1061,7 @@ internal sealed partial class McpProtocolHandler
         {
             _browsersLoaded = true;
             _browserStateLoadError = null;
+            TryCleanupBrowserRecoveryFiles();
             return;
         }
 
@@ -1059,6 +1087,7 @@ internal sealed partial class McpProtocolHandler
 
             _browsersLoaded = true;
             _browserStateLoadError = null;
+            TryCleanupBrowserRecoveryFiles();
         }
         catch (Exception exception)
         {
@@ -1074,7 +1103,7 @@ internal sealed partial class McpProtocolHandler
         var loaded = _browsersLoaded;
         var targetPath = loaded
             ? _browserStatePath
-            : _browserStatePath + ".recovery-" + Guid.NewGuid().ToString("N")[..8];
+            : _browserStatePath + ".recovery";
         try
         {
             const int MaxRecordedInstances = 32;

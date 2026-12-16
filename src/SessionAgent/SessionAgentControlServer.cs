@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -35,19 +36,61 @@ namespace DesktopTwinSessionAgent
         private const int FrameTimeoutMilliseconds = 15000;
         private const int MaxPendingUiaTasks = 2;
         private const int UiaCooldownMilliseconds = 15000;
+        private const int MaxConcurrentConnections = 16;
+        private const int InputQueueCapacity = 16;
+        private const int ControlHeartbeatIntervalMilliseconds = 2000;
+        private const int ControlHeartbeatStallMilliseconds = 45000;
+        private const int DefaultControlDeadlineMilliseconds = 200000;
         private static int _pendingUiaTasks;
         private static long _uiaUnhealthyUntil;
         private readonly string _pipeName;
+        private readonly string _controlHeartbeatPath;
         private readonly int _hostSessionId;
         private readonly Action<string> _log;
         private readonly bool _requireElevatedClient;
         private readonly SecurityIdentifier _expectedUserSid;
+        private readonly object _requestLock = new object();
+        private readonly Dictionary<string, RequestContext> _activeRequests =
+            new Dictionary<string, RequestContext>(StringComparer.Ordinal);
+        private readonly BlockingCollection<InputWorkItem> _inputQueue =
+            new BlockingCollection<InputWorkItem>(InputQueueCapacity);
+        private int _connectionHandlers;
+        private long _inputTaskStartedTicks;
         private Thread _thread;
+        private Thread _inputThread;
+        private Thread _heartbeatThread;
+
+        private sealed class RequestContext
+        {
+            public string Id;
+
+            public long StartedTicks;
+
+            public long DeadlineTicks;
+
+            public readonly CancellationTokenSource Cancellation = new CancellationTokenSource();
+        }
+
+        private sealed class InputWorkItem
+        {
+            public string Operation;
+
+            public Dictionary<string, object> Arguments;
+
+            public RequestContext Context;
+
+            public readonly ManualResetEventSlim Done = new ManualResetEventSlim(false);
+
+            public object Result;
+
+            public Exception Error;
+        }
 
         public SessionAgentControlServer(
             string pipeName,
             int hostSessionId,
-            Action<string> log)
+            Action<string> log,
+            string controlHeartbeatPath)
         {
             if (String.IsNullOrWhiteSpace(pipeName) || pipeName.Length > 200)
             {
@@ -60,6 +103,7 @@ namespace DesktopTwinSessionAgent
             }
 
             _pipeName = pipeName;
+            _controlHeartbeatPath = controlHeartbeatPath ?? String.Empty;
             _hostSessionId = hostSessionId;
             _log = log;
             _expectedUserSid = WindowsIdentity.GetCurrent().User;
@@ -85,6 +129,20 @@ namespace DesktopTwinSessionAgent
                 return;
             }
 
+            _inputThread = new Thread(InputWorkerLoop);
+            _inputThread.IsBackground = true;
+            _inputThread.Name = "DesktopTwin MCP input";
+            _inputThread.SetApartmentState(ApartmentState.STA);
+            _inputThread.Start();
+
+            if (!String.IsNullOrWhiteSpace(_controlHeartbeatPath))
+            {
+                _heartbeatThread = new Thread(ControlHeartbeatLoop);
+                _heartbeatThread.IsBackground = true;
+                _heartbeatThread.Name = "DesktopTwin MCP control heartbeat";
+                _heartbeatThread.Start();
+            }
+
             _thread = new Thread(Run);
             _thread.IsBackground = true;
             _thread.Name = "DesktopTwin MCP control";
@@ -96,18 +154,160 @@ namespace DesktopTwinSessionAgent
         {
             while (true)
             {
+                NamedPipeServerStream pipe = null;
                 try
                 {
-                    using (var pipe = CreatePipe())
+                    if (Interlocked.CompareExchange(ref _connectionHandlers, 0, 0)
+                        >= MaxConcurrentConnections)
                     {
-                        pipe.WaitForConnection();
-                        HandleConnection(pipe);
+                        Thread.Sleep(50);
+                        continue;
+                    }
+
+                    pipe = CreatePipe();
+                    pipe.WaitForConnection();
+                    var accepted = pipe;
+                    pipe = null;
+                    Interlocked.Increment(ref _connectionHandlers);
+                    var handler = new Thread(delegate()
+                    {
+                        try
+                        {
+                            HandleConnection(accepted);
+                        }
+                        catch (Exception exception)
+                        {
+                            Log("控制管道连接失败: " + exception.Message);
+                        }
+                        finally
+                        {
+                            try
+                            {
+                                accepted.Dispose();
+                            }
+                            catch (Exception)
+                            {
+                            }
+
+                            Interlocked.Decrement(ref _connectionHandlers);
+                        }
+                    });
+                    handler.IsBackground = true;
+                    handler.Name = "DesktopTwin MCP connection";
+                    handler.Start();
+                }
+                catch (Exception exception)
+                {
+                    if (pipe != null)
+                    {
+                        try
+                        {
+                            pipe.Dispose();
+                        }
+                        catch (Exception)
+                        {
+                        }
+                    }
+
+                    Log("控制管道连接失败: " + exception.Message);
+                    Thread.Sleep(500);
+                }
+            }
+        }
+
+        private void ControlHeartbeatLoop()
+        {
+            while (true)
+            {
+                try
+                {
+                    if (IsControlHealthy())
+                    {
+                        WriteControlHeartbeat();
                     }
                 }
                 catch (Exception exception)
                 {
-                    Log("控制管道连接失败: " + exception.Message);
-                    Thread.Sleep(500);
+                    Log("写控制心跳失败: " + exception.Message);
+                }
+
+                Thread.Sleep(ControlHeartbeatIntervalMilliseconds);
+            }
+        }
+
+        private bool IsControlHealthy()
+        {
+            var now = Stopwatch.GetTimestamp();
+            var stallTicks = (long)(ControlHeartbeatStallMilliseconds
+                                    * (double)Stopwatch.Frequency / 1000.0);
+            var inputStarted = Interlocked.Read(ref _inputTaskStartedTicks);
+            if (inputStarted > 0 && now - inputStarted > stallTicks)
+            {
+                return false;
+            }
+
+            lock (_requestLock)
+            {
+                foreach (var request in _activeRequests.Values)
+                {
+                    if (now - request.StartedTicks > stallTicks)
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        private void WriteControlHeartbeat()
+        {
+            long now = (long)(DateTime.UtcNow
+                              - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+            var temporary = _controlHeartbeatPath + "."
+                            + Process.GetCurrentProcess().Id + ".tmp";
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(_controlHeartbeatPath));
+                File.WriteAllText(
+                    temporary,
+                    now.ToString(CultureInfo.InvariantCulture),
+                    new UTF8Encoding(false));
+                if (File.Exists(_controlHeartbeatPath))
+                {
+                    File.Replace(temporary, _controlHeartbeatPath, null);
+                }
+                else
+                {
+                    File.Move(temporary, _controlHeartbeatPath);
+                }
+            }
+            catch (IOException)
+            {
+                try
+                {
+                    if (File.Exists(_controlHeartbeatPath))
+                    {
+                        File.Delete(_controlHeartbeatPath);
+                    }
+
+                    File.Move(temporary, _controlHeartbeatPath);
+                }
+                catch (Exception)
+                {
+                }
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(temporary))
+                    {
+                        File.Delete(temporary);
+                    }
+                }
+                catch (Exception)
+                {
                 }
             }
         }
@@ -149,7 +349,7 @@ namespace DesktopTwinSessionAgent
             return new NamedPipeServerStream(
                 _pipeName,
                 PipeDirection.InOut,
-                1,
+                MaxConcurrentConnections + 4,
                 PipeTransmissionMode.Byte,
                 PipeOptions.Asynchronous,
                 0,
@@ -202,8 +402,54 @@ namespace DesktopTwinSessionAgent
             try
             {
                 var operation = GetString(request, "op", true);
-                var arguments = GetDictionary(request, "args", false);
-                result = Execute(operation, arguments ?? new Dictionary<string, object>());
+                var arguments = GetDictionary(request, "args", false)
+                                ?? new Dictionary<string, object>();
+                if (String.Equals(operation, "desktop_cancel_request", StringComparison.Ordinal))
+                {
+                    var targetId = GetString(arguments, "id", true);
+                    result = new Dictionary<string, object>
+                    {
+                        { "cancelled", CancelActiveRequest(targetId) }
+                    };
+                }
+                else
+                {
+                    var context = new RequestContext
+                    {
+                        Id = id,
+                        StartedTicks = Stopwatch.GetTimestamp(),
+                        DeadlineTicks = ResolveDeadlineTicks(request)
+                    };
+                    if (!String.IsNullOrEmpty(id))
+                    {
+                        lock (_requestLock)
+                        {
+                            _activeRequests[id] = context;
+                        }
+                    }
+
+                    try
+                    {
+                        result = Execute(operation, arguments, context);
+                    }
+                    finally
+                    {
+                        if (!String.IsNullOrEmpty(id))
+                        {
+                            lock (_requestLock)
+                            {
+                                RequestContext existing;
+                                if (_activeRequests.TryGetValue(id, out existing)
+                                    && ReferenceEquals(existing, context))
+                                {
+                                    _activeRequests.Remove(id);
+                                }
+                            }
+                        }
+
+                        context.Cancellation.Dispose();
+                    }
+                }
             }
             catch (AgentOperationException exception)
             {
@@ -254,6 +500,51 @@ namespace DesktopTwinSessionAgent
                 MaxJsonLength = MaxResponseBytes,
                 RecursionLimit = 64
             };
+        }
+
+        private static long ResolveDeadlineTicks(Dictionary<string, object> request)
+        {
+            long milliseconds = DefaultControlDeadlineMilliseconds;
+            object raw;
+            if (request.TryGetValue("deadlineMs", out raw) && raw != null)
+            {
+                try
+                {
+                    var parsed = Convert.ToInt64(raw, CultureInfo.InvariantCulture);
+                    if (parsed > 0)
+                    {
+                        milliseconds = Math.Min(parsed, 1000000L);
+                    }
+                }
+                catch (Exception)
+                {
+                }
+            }
+
+            return Stopwatch.GetTimestamp()
+                   + (long)(milliseconds * (double)Stopwatch.Frequency / 1000.0);
+        }
+
+        private bool CancelActiveRequest(string id)
+        {
+            RequestContext context;
+            lock (_requestLock)
+            {
+                if (!_activeRequests.TryGetValue(id, out context))
+                {
+                    return false;
+                }
+            }
+
+            try
+            {
+                context.Cancellation.Cancel();
+                return true;
+            }
+            catch (ObjectDisposedException)
+            {
+                return false;
+            }
         }
 
         private bool IsAuthorizedClient(NamedPipeServerStream pipe)
@@ -468,36 +759,22 @@ namespace DesktopTwinSessionAgent
             }
         }
 
-        private object Execute(string operation, Dictionary<string, object> args)
+        private object Execute(string operation, Dictionary<string, object> args, RequestContext context)
         {
+            ThrowIfRequestStopped(context);
+            if (IsInputOperation(operation))
+            {
+                return RunInputOperation(operation, args, context);
+            }
+
             switch (operation)
             {
                 case "desktop_get_info":
                     return DesktopOperations.GetInfo();
                 case "desktop_screenshot":
                     return DesktopOperations.Screenshot(args);
-                case "desktop_mouse_move":
-                    return DesktopOperations.MouseMove(args);
-                case "desktop_mouse_click":
-                    return DesktopOperations.MouseClick(args);
-                case "desktop_mouse_drag":
-                    return DesktopOperations.MouseDrag(args);
-                case "desktop_mouse_scroll":
-                    return DesktopOperations.MouseScroll(args);
-                case "desktop_mouse_button":
-                    return DesktopOperations.MouseButton(args);
-                case "desktop_keyboard_type":
-                    return DesktopOperations.KeyboardText(args);
-                case "desktop_keyboard_key":
-                    return DesktopOperations.KeyboardKey(args);
-                case "desktop_keyboard_hotkey":
-                    return DesktopOperations.KeyboardHotkey(args);
                 case "desktop_window_list":
                     return DesktopOperations.ListWindows(args);
-                case "desktop_window_focus":
-                    return DesktopOperations.FocusWindow(args);
-                case "desktop_window_close":
-                    return DesktopOperations.CloseWindow(args);
                 case "desktop_process_list":
                     return DesktopOperations.ListProcesses(args);
                 case "desktop_process_launch":
@@ -506,10 +783,6 @@ namespace DesktopTwinSessionAgent
                     return DesktopOperations.KillProcess(args);
                 case "desktop_process_kill_tree":
                     return DesktopOperations.KillProcessTree(args);
-                case "desktop_clipboard_read":
-                    return DesktopOperations.ClipboardRead();
-                case "desktop_clipboard_write":
-                    return DesktopOperations.ClipboardWrite(args);
                 case "desktop_uia_tree":
                     return RunUiaWithTimeout(() => UiaOperations.Tree(args));
                 case "desktop_uia_focused":
@@ -538,6 +811,159 @@ namespace DesktopTwinSessionAgent
                 }
                 default:
                     throw new AgentOperationException("unknown_operation", "未知控制操作: " + operation);
+            }
+        }
+
+        private static void ThrowIfRequestStopped(RequestContext context)
+        {
+            if (context == null)
+            {
+                return;
+            }
+
+            if (context.Cancellation.IsCancellationRequested)
+            {
+                throw new AgentOperationException("cancelled", "操作已取消。");
+            }
+
+            if (context.DeadlineTicks > 0
+                && Stopwatch.GetTimestamp() >= context.DeadlineTicks)
+            {
+                throw new AgentOperationException("operation_timeout", "操作超过截止时间。");
+            }
+        }
+
+        private static bool IsInputOperation(string operation)
+        {
+            switch (operation)
+            {
+                case "desktop_mouse_move":
+                case "desktop_mouse_click":
+                case "desktop_mouse_drag":
+                case "desktop_mouse_scroll":
+                case "desktop_mouse_button":
+                case "desktop_keyboard_type":
+                case "desktop_keyboard_key":
+                case "desktop_keyboard_hotkey":
+                case "desktop_window_focus":
+                case "desktop_window_close":
+                case "desktop_clipboard_read":
+                case "desktop_clipboard_write":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private object RunInputOperation(
+            string operation,
+            Dictionary<string, object> args,
+            RequestContext context)
+        {
+            var item = new InputWorkItem
+            {
+                Operation = operation,
+                Arguments = args,
+                Context = context
+            };
+            if (!_inputQueue.TryAdd(item))
+            {
+                throw new AgentOperationException(
+                    "input_busy",
+                    "输入队列已满，请等待当前输入完成后再试。");
+            }
+
+            try
+            {
+                item.Done.Wait();
+            }
+            finally
+            {
+                item.Done.Dispose();
+            }
+
+            if (item.Error != null)
+            {
+                var operationError = item.Error as AgentOperationException;
+                if (operationError != null)
+                {
+                    throw operationError;
+                }
+
+                throw new AgentOperationException(
+                    "input_failed",
+                    "输入操作失败: " + item.Error.Message);
+            }
+
+            return item.Result;
+        }
+
+        private void InputWorkerLoop()
+        {
+            foreach (var item in _inputQueue.GetConsumingEnumerable())
+            {
+                try
+                {
+                    ThrowIfRequestStopped(item.Context);
+                    Interlocked.Exchange(ref _inputTaskStartedTicks, Stopwatch.GetTimestamp());
+                    InputExecutionContext.Enter(
+                        item.Context == null
+                            ? CancellationToken.None
+                            : item.Context.Cancellation.Token,
+                        item.Context == null ? 0 : item.Context.DeadlineTicks);
+                    try
+                    {
+                        item.Result = ExecuteInputOperation(item.Operation, item.Arguments);
+                    }
+                    finally
+                    {
+                        InputExecutionContext.Exit();
+                        Interlocked.Exchange(ref _inputTaskStartedTicks, 0);
+                    }
+                }
+                catch (Exception exception)
+                {
+                    item.Error = exception;
+                }
+                finally
+                {
+                    item.Done.Set();
+                }
+            }
+        }
+
+        private static object ExecuteInputOperation(
+            string operation,
+            Dictionary<string, object> args)
+        {
+            switch (operation)
+            {
+                case "desktop_mouse_move":
+                    return DesktopOperations.MouseMove(args);
+                case "desktop_mouse_click":
+                    return DesktopOperations.MouseClick(args);
+                case "desktop_mouse_drag":
+                    return DesktopOperations.MouseDrag(args);
+                case "desktop_mouse_scroll":
+                    return DesktopOperations.MouseScroll(args);
+                case "desktop_mouse_button":
+                    return DesktopOperations.MouseButton(args);
+                case "desktop_keyboard_type":
+                    return DesktopOperations.KeyboardText(args);
+                case "desktop_keyboard_key":
+                    return DesktopOperations.KeyboardKey(args);
+                case "desktop_keyboard_hotkey":
+                    return DesktopOperations.KeyboardHotkey(args);
+                case "desktop_window_focus":
+                    return DesktopOperations.FocusWindow(args);
+                case "desktop_window_close":
+                    return DesktopOperations.CloseWindow(args);
+                case "desktop_clipboard_read":
+                    return DesktopOperations.ClipboardRead();
+                case "desktop_clipboard_write":
+                    return DesktopOperations.ClipboardWrite(args);
+                default:
+                    throw new AgentOperationException("unknown_operation", "未知输入操作: " + operation);
             }
         }
 
@@ -1364,15 +1790,19 @@ namespace DesktopTwinSessionAgent
             var stopwatch = Stopwatch.StartNew();
             for (var index = 1; index <= steps; index++)
             {
+                InputExecutionContext.ThrowIfStopped();
                 var ratio = (double)index / steps;
                 var x = (int)Math.Round(start.X + (targetX - start.X) * ratio);
                 var y = (int)Math.Round(start.Y + (targetY - start.Y) * ratio);
                 MoveMouse(x, y);
                 var dueMs = (long)Math.Round((double)durationMs * index / steps);
                 var remaining = dueMs - stopwatch.ElapsedMilliseconds;
-                if (remaining > 0)
+                while (remaining > 0)
                 {
-                    Thread.Sleep((int)remaining);
+                    InputExecutionContext.ThrowIfStopped();
+                    var slice = (int)Math.Min(remaining, 100L);
+                    Thread.Sleep(slice);
+                    remaining -= slice;
                 }
             }
 
@@ -1472,6 +1902,7 @@ namespace DesktopTwinSessionAgent
 
             for (var i = 0; i < clicks; i++)
             {
+                InputExecutionContext.ThrowIfStopped();
                 SendMousePress(flags.Down, flags.Up, holdMs);
                 if (i + 1 < clicks)
                 {
@@ -1573,11 +2004,15 @@ namespace DesktopTwinSessionAgent
                 var started = Stopwatch.StartNew();
                 for (var i = 1; i <= steps; i++)
                 {
+                    InputExecutionContext.ThrowIfStopped();
                     var targetMilliseconds = (long)duration * i / steps;
                     var remaining = targetMilliseconds - started.ElapsedMilliseconds;
-                    if (remaining > 0)
+                    while (remaining > 0)
                     {
-                        Thread.Sleep((int)remaining);
+                        InputExecutionContext.ThrowIfStopped();
+                        var slice = (int)Math.Min(remaining, 100L);
+                        Thread.Sleep(slice);
+                        remaining -= slice;
                     }
 
                     var x = fromPoint.X + ((toPoint.X - fromPoint.X) * i / steps);
@@ -1757,6 +2192,11 @@ namespace DesktopTwinSessionAgent
 
             for (var i = 0; i < text.Length; i++)
             {
+                if ((i & 31) == 0)
+                {
+                    InputExecutionContext.ThrowIfStopped();
+                }
+
                 var character = text[i];
                 if (Char.IsHighSurrogate(character)
                     && i + 1 < text.Length
@@ -1931,6 +2371,7 @@ namespace DesktopTwinSessionAgent
             {
                 for (var i = 0; i < repeat; i++)
                 {
+                    InputExecutionContext.ThrowIfStopped();
                     SendKeyPress(virtualKey, extended, holdMs);
                     if (i + 1 < repeat)
                     {
@@ -3050,9 +3491,13 @@ namespace DesktopTwinSessionAgent
             {
                 SendMouse(down);
                 downSent = true;
-                if (holdMs > 0)
+                var remaining = holdMs;
+                while (remaining > 0)
                 {
-                    Thread.Sleep(holdMs);
+                    InputExecutionContext.ThrowIfStopped();
+                    var slice = Math.Min(remaining, 50);
+                    Thread.Sleep(slice);
+                    remaining -= slice;
                 }
 
                 SendMouse(up);
@@ -3081,9 +3526,13 @@ namespace DesktopTwinSessionAgent
             {
                 SendVirtualKey(virtualKey, extended, true);
                 downSent = true;
-                if (holdMs > 0)
+                var remaining = holdMs;
+                while (remaining > 0)
                 {
-                    Thread.Sleep(holdMs);
+                    InputExecutionContext.ThrowIfStopped();
+                    var slice = Math.Min(remaining, 50);
+                    Thread.Sleep(slice);
+                    remaining -= slice;
                 }
 
                 SendVirtualKey(virtualKey, extended, false);
@@ -3693,6 +4142,44 @@ namespace DesktopTwinSessionAgent
                 ? IsBackgroundClickUnsupported(className)
                 : IsBackgroundTextUnsupported(className);
             return unsupported ? "unsupported" : "supported";
+        }
+    }
+
+    /// <summary>
+    /// 输入线程的线程级取消/截止时间上下文；键鼠循环在关键位置调用
+    /// <see cref="ThrowIfStopped"/>，取消时仍由各自的 finally 释放按键。
+    /// </summary>
+    internal static class InputExecutionContext
+    {
+        [ThreadStatic]
+        private static CancellationToken _token;
+
+        [ThreadStatic]
+        private static long _deadlineTicks;
+
+        public static void Enter(CancellationToken token, long deadlineTicks)
+        {
+            _token = token;
+            _deadlineTicks = deadlineTicks;
+        }
+
+        public static void Exit()
+        {
+            _token = CancellationToken.None;
+            _deadlineTicks = 0;
+        }
+
+        public static void ThrowIfStopped()
+        {
+            if (_token.IsCancellationRequested)
+            {
+                throw new AgentOperationException("cancelled", "输入已取消。");
+            }
+
+            if (_deadlineTicks > 0 && Stopwatch.GetTimestamp() >= _deadlineTicks)
+            {
+                throw new AgentOperationException("input_timeout", "输入超过截止时间。");
+            }
         }
     }
 }

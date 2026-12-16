@@ -1075,6 +1075,9 @@ internal sealed partial class McpProtocolHandler
             or "agent_timeout"
             or "uia_timeout"
             or "uia_busy"
+            or "input_busy"
+            or "input_timeout"
+            or "operation_timeout"
             or "window_not_found"
             or "wait_timeout"
             or "snapshot_expired"
@@ -1163,6 +1166,15 @@ internal sealed partial class McpProtocolHandler
                 }),
             "procedure_save_failed" => (
                 "检查磁盘空间和目录权限后重试，或传 discard=true 放弃本次录制。",
+                (JsonObject?)null),
+            "input_busy" => (
+                "当前有输入正在执行，请等待当前输入完成后重试。",
+                (JsonObject?)null),
+            "input_timeout" or "operation_timeout" => (
+                "操作超过代理截止时间；请重新 observe 当前状态后再决定是否重试或减小输入量。",
+                (JsonObject?)null),
+            "cancelled" => (
+                "操作已取消；请重新 observe 当前状态后再决定是否重试。",
                 (JsonObject?)null),
             _ => (null, (JsonObject?)null)
         };

@@ -79,7 +79,8 @@ internal sealed class SessionAgentControlClient : IMcpAgentBridge
             ["op"] = operation,
             ["args"] = arguments.ValueKind == JsonValueKind.Object
                 ? JsonNode.Parse(arguments.GetRawText())
-                : new JsonObject()
+                : new JsonObject(),
+            ["deadlineMs"] = DeadlineMillisecondsFor(operation)
         };
 
         var payload = JsonSerializer.SerializeToUtf8Bytes(request);
@@ -152,6 +153,12 @@ internal sealed class SessionAgentControlClient : IMcpAgentBridge
         }
         catch (OperationCanceledException)
         {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                // 宿主取消/超时时尽力通知代理停止当前操作；失败不影响原异常。
+                await TryCancelRemoteAsync(pipeName, requestId).ConfigureAwait(false);
+            }
+
             throw;
         }
         catch (Exception exception) when (exception is IOException
@@ -163,6 +170,74 @@ internal sealed class SessionAgentControlClient : IMcpAgentBridge
             return McpAgentResult.Failure(
                 "agent_unavailable",
                 "无法连接分身代理。请确认分身已登录并保持运行。");
+        }
+    }
+
+    private static int DeadlineMillisecondsFor(string operation)
+    {
+        switch (operation)
+        {
+            case "desktop_keyboard_key":
+            case "desktop_keyboard_hotkey":
+            case "desktop_keyboard_type":
+            case "desktop_mouse_click":
+            case "desktop_mouse_button":
+            case "desktop_mouse_scroll":
+            case "desktop_window_focus":
+            case "desktop_window_close":
+            case "desktop_clipboard_read":
+            case "desktop_clipboard_write":
+                return 25000;
+            case "desktop_mouse_drag":
+            case "desktop_mouse_move":
+            case "desktop_process_launch":
+            case "desktop_process_kill":
+            case "desktop_process_kill_tree":
+                return 20000;
+            case "desktop_uia_tree":
+            case "desktop_uia_focused":
+            case "desktop_uia_find":
+            case "desktop_uia_get":
+            case "desktop_uia_invoke":
+            case "desktop_uia_set_value":
+            case "desktop_uia_get_text":
+            case "desktop_uia_state":
+            case "desktop_get_focus_state":
+                return 15000;
+            default:
+                return 120000;
+        }
+    }
+
+    private static async Task TryCancelRemoteAsync(string pipeName, string requestId)
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            using var pipe = new NamedPipeClientStream(
+                ".",
+                pipeName,
+                PipeDirection.InOut,
+                PipeOptions.Asynchronous);
+            await pipe.ConnectAsync(timeout.Token).ConfigureAwait(false);
+            await AuthenticateAsync(pipe, pipeName, timeout.Token).ConfigureAwait(false);
+            var request = new JsonObject
+            {
+                ["id"] = Guid.NewGuid().ToString("N"),
+                ["op"] = "desktop_cancel_request",
+                ["args"] = new JsonObject { ["id"] = requestId },
+                ["deadlineMs"] = 2000
+            };
+            var payload = JsonSerializer.SerializeToUtf8Bytes(request);
+            var frame = new byte[4 + payload.Length];
+            BinaryPrimitives.WriteInt32LittleEndian(frame, payload.Length);
+            payload.CopyTo(frame.AsSpan(4));
+            await pipe.WriteAsync(frame, timeout.Token).ConfigureAwait(false);
+            await pipe.FlushAsync(timeout.Token).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // 取消通知是 best-effort，不覆盖原始取消异常。
         }
     }
 

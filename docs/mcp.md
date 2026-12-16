@@ -255,6 +255,13 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 - 最小化窗口仍会尝试，结果带 `warning`；文本通常可写入，点击可能无效；
 - act 使用 `delivery=background` 时 `focusFirst` 默认关闭。
 
+### 代理并发与取消
+
+- 代理最多并发处理 16 个控制连接；只读查询（状态、窗口/进程列表、截图、UIA 等）不会因为另一个输入请求正在执行而排队。
+- 键鼠、剪贴板、窗口聚焦/关闭由单个 STA 输入 worker 串行执行；输入队列容量 16，满时返回 `input_busy`。
+- 每个代理请求带 `deadlineMs`；超时返回 `input_timeout` 或 `operation_timeout`，宿主取消时会尽力发送 `desktop_cancel_request`，代理停止后续输入并释放已按下的键/鼠标按钮。
+- 代理每 2 秒刷新 `session-agent-control-heartbeat.txt`；如果控制线程或输入任务持续超过 45 秒没有进展，心跳停止刷新，宿主超过 60 秒判定控制通道卡死并重启代理（进程心跳正常也会重启）。
+
 | 场景 | 后台 click | 后台 type | 建议 |
 | --- | --- | --- | --- |
 | Win32 标准控件（记事本等） | 可用 | 可用（含最小化） | 优先 UIA |
@@ -336,7 +343,7 @@ desktop_browser_close {"browserId":"br-99d5d996c504","force":true}
 - `port=0` 自动分配；固定端口被占用返回 `browser_port_in_use`；
 - 默认 profile 为 `browser-profiles\default-<browser>`，可保留登录态；被运行中实例占用时回退到 `browser-profiles\<browserId>`；显式 `profileDir` 冲突返回 `browser_profile_in_use`；
 - 最多 8 个运行实例，记录存 `%AppData%\DesktopTwin\browsers.json`；退出进程标记 `exited`；
-- 状态保存/读取失败不会阻断启动或关闭，但响应带 `statePersisted=false` 和 `warnings`；读取失败时不会用空列表覆盖原文件，本次状态改写到 `browsers.json.recovery-*`；
+- 状态保存/读取失败不会阻断启动或关闭，但响应带 `statePersisted=false` 和 `warnings`；读取失败时不会用空列表覆盖原文件，本次状态改写到 `browsers.json.recovery`；
 - `restart=true` 会先校验 `browser`/`executablePath`/profile/端口等配置，再关闭现有实例；显式切换 `browser` 且未传 `executablePath` 时不会复用旧浏览器的可执行文件；
 - `close` 在 `force=false` 时先关主窗口，3 秒后结束进程树；`deleteProfile=true` 在退出后删除目录；返回 `portReleased`、`profileDeleted`；
 - `extraArguments` 不做白名单，与直接执行 `msedge.exe` 等价；`--user-data-dir`/`--remote-debugging-port` 建议只通过 `profileDir`/`port` 设置；
@@ -432,6 +439,8 @@ RDP 子会话中的 SessionAgent（默认管理员）
 | `blocked_by_modal_dialog` | 目标窗口有模态对话框；先处理 `details.dialog` 指向的对话框 |
 | `ambiguous_window_target` | 匹配到多个窗口；用 `processId` 或更精确的 `className`/`titleContains` |
 | `frame_stale` | 帧对应的窗口已移动/缩放或关闭；重新 `desktop_observe` 或截图后再操作 |
+| `input_busy` | 输入队列已满或前一个输入尚未完成；等待后重试 |
+| `input_timeout` / `operation_timeout` | 输入或操作超过代理截止时间；重新 observe 后再决定是否重试 |
 | `procedure_save_failed` | 流程保存失败；检查磁盘/目录权限后重试，或 `desktop_procedure_record_stop(discard=true)` 放弃录制 |
 | `window_offscreen` | 先 `desktop_window_focus(ensureVisible=true)` |
 | `invalid_coordinates` | 坐标超出虚拟屏幕；用 `desktop_status`/`observe` 获取边界 |
