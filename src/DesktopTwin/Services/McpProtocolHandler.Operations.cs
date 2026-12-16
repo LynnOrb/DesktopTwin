@@ -392,14 +392,26 @@ internal sealed partial class McpProtocolHandler
     /// </summary>
     internal void CancelAllTerminalOperations()
     {
+        var cancellations = new List<CancellationTokenSource>();
         lock (_operationLock)
         {
             foreach (var operation in _terminalOperations.Values)
             {
                 if (string.Equals(operation.State, "running", StringComparison.Ordinal))
                 {
-                    operation.Cancellation.Cancel();
+                    cancellations.Add(operation.Cancellation);
                 }
+            }
+        }
+
+        foreach (var cancellation in cancellations)
+        {
+            try
+            {
+                cancellation.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
             }
         }
     }
