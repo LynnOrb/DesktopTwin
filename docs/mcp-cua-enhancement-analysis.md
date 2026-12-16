@@ -426,11 +426,11 @@ DesktopTwin 是**桌面输入隔离**，不是文件/网络沙箱。子会话仍
 | **P1** | cua-driver | Agent 版本目录 + junction 原子升级/回滚 | 避免覆盖运行中的 Agent，升级失败可回滚 |
 | **P1** | cua-driver | 权限模式 + 能力清单（`standard`/`bounded`/`unrestricted`） | 为后续只读/白名单提供清晰模型，而不是零散开关 |
 | **P2** | ok-use | 焦点违规恢复与报告、随 MCP 提供的 usage skill | 提升“不抢焦点”的可验证性和客户端上手速度 |
-| **P2** | cua-driver | 服务级 `text-only`（已落地）、按事件复核（已落地，代理侧）、每应用兼容性矩阵、输入排空 | 纯文本模型、按应用预期和取消语义的体验优化 |
+| **P2** | cua-driver | 服务级 `text-only`（已落地）、按事件复核（已落地，代理侧）、并发控制通道 + 输入排空/取消（已落地）、每应用兼容性矩阵 | 纯文本模型、按应用预期和取消语义的体验优化 |
 | **P2** | cua-driver | 部署锁、部署后自检、可选自动写客户端配置、Agent 兼容性黑名单 | 部署与运维便利性 |
 | **P2** | cua-driver | 元数据型审计日志（只存白名单元数据、默认关闭、权限门控） | 为后续审计提供隐私友好的边界 |
 | **P3** | — | Playwright 内置/CDP 代理、自动批准、公网签名校验、空闲退出、完整 Computer History | 与现有“子会话隔离 + 客户端直连 CDP”的设计冲突或成本过高 |
 
 结论：**P0 集中在正确性（投递能力、命中、歧义窗口、动作语义、弹窗）**；P1 是协议和部署的结构性改进；P2 是体验与运维；P3 明确不做。
 
-已落地（2026-12-14）：命中测试（点击/拖拽/滚动）、后台静默丢弃拒绝、`ambiguous_window_target`、`popups`/`blocked_by_modal_dialog`、错误 `hint`/`next_call`；`effect` 改为 `confirmed/partial/unverifiable/suspected_noop/refused` 并新增 `verification`；`delivery` 默认 `foreground`、显式 `background`、失败不回退；Agent API 为 2（PR 之前的未版本化协议视为 1）；`window_list`/`observe` 增加 `controllable`、`appKind`、`backgroundDelivery`；`textOnly` 服务级开关；坐标动作由代理在投递前复核帧窗口几何。
+已落地（2026-12-14）：命中测试（点击/拖拽/滚动）、后台静默丢弃拒绝、`ambiguous_window_target`、`popups`/`blocked_by_modal_dialog`、错误 `hint`/`next_call`；`effect` 改为 `confirmed/partial/unverifiable/suspected_noop/refused` 并新增 `verification`；`delivery` 默认 `foreground`、显式 `background`、失败不回退；Agent API 为 2（PR 之前的未版本化协议视为 1）；`window_list`/`observe` 增加 `controllable`、`appKind`、`backgroundDelivery`；`textOnly` 服务级开关；坐标动作由代理在投递前复核帧窗口几何；代理支持并发连接、STA InputWorker 有界队列、请求 deadline/取消和控制面心跳自动重启。
