@@ -109,19 +109,28 @@ internal sealed class RelativeInputController : IDisposable
             _gameMouseState.Engage();
         }
 
-        if (_gesture.Released || alt || pressingAlt) ReleasePointer();
+        if (_gesture.Released && Captured && !alt && !pressingAlt && !releasingAlt) ReleasePointer();
     }
 
     private void BeginAltPause()
     {
         if (_gameMouseState.AltHeld) return;
         _gameMouseState.BeginAlt();
-        if (_gameMouseState.Engaged) ReleasePointer();
+        // 只在 Alt 按下这一转换点释放一次；按住期间不重复调用，也不做其他处理。
+        ReleasePointer();
     }
 
     private void EndAltPause()
     {
         if (!_gameMouseState.AltHeld) return;
+        if (_gesture.Released)
+        {
+            // Ctrl+Alt 是显式释放：不要按普通 Alt 的临时暂停规则恢复限制。
+            _gameMouseState.Reset();
+            ReleasePointer();
+            return;
+        }
+
         // Alt 按住期间不做位置计算；只在松开时判断一次是否仍有资格恢复。
         _gameMouseState.EndAlt(CanResumeAfterAlt());
         if (!_gameMouseState.Engaged) ReleasePointer();
@@ -220,6 +229,18 @@ internal sealed class RelativeInputController : IDisposable
             {
                 return true;
             }
+        }
+
+        if (_gesture.Released)
+        {
+            // Ctrl+Alt 显式释放后保持光标自由，直到下一次客户区点击重新进入限制。
+            if (_gameMouseState.Engaged || _gameMouseState.AltHeld)
+            {
+                _gameMouseState.Reset();
+                ReleasePointer();
+            }
+
+            return true;
         }
 
         if (_requiresFreshStatus)

@@ -14,6 +14,7 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
     private WindowNativeMethods.NativeRect _clip;
     private WindowNativeMethods.NativeRect _requestedClip;
     private bool _ownsClip;
+    private bool _clipActualKnown;
     private nint _inputWindow;
     private nint _surface;
     private bool _filterAttached;
@@ -139,6 +140,7 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
 
     private bool OwnsCurrentClip(WindowNativeMethods.NativeRect bounds) =>
         _ownsClip
+        && _clipActualKnown
         && SameClip(_requestedClip, bounds)
         && RawMouseNative.GetClipCursor(out var current)
         && SameClip(current, _clip);
@@ -152,9 +154,29 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
 
         // 请求矩形可能超出虚拟屏幕，Windows 会把它裁成实际交集；
         // 释放时必须按读回的实际矩形比对，否则会误判为被别的程序替换而不释放。
+        if (!RawMouseNative.GetClipCursor(out var actual))
+        {
+            // 读回失败时不能把请求值当作已确认的实际值：
+            // 优先立即释放；释放也失败则保留“实际矩形未知”的清理义务。
+            if (!RawMouseNative.ReleaseClip(0))
+            {
+                _requestedClip = bounds;
+                _ownsClip = true;
+                _clipActualKnown = false;
+            }
+            else
+            {
+                _ownsClip = false;
+                _clipActualKnown = false;
+            }
+
+            return false;
+        }
+
         _requestedClip = bounds;
-        _clip = RawMouseNative.GetClipCursor(out var actual) ? actual : bounds;
+        _clip = actual;
         _ownsClip = true;
+        _clipActualKnown = true;
         return true;
     }
 
@@ -169,6 +191,12 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
     private void ReleaseConfinement()
     {
         if (!_ownsClip) return;
+        if (!_clipActualKnown)
+        {
+            // 实际矩形未知：不做比较，直接尽力释放；失败时保留待清理状态。
+            if (RawMouseNative.ReleaseClip(0)) _ownsClip = false;
+            return;
+        }
         if (!RawMouseNative.GetClipCursor(out var current))
         {
             // 读不到当前裁剪区就无法确认状态，保留所有权等下次重试。
