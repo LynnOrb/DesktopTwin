@@ -4,6 +4,7 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Data;
 using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Threading;
 using DesktopTwin.Interop;
 using DesktopTwin.Models;
@@ -215,6 +216,7 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
 
         _activeSmallWindowMode = IsSmallWindowMode;
         _window.LocationChanged += OnWindowLocationChanged;
+        _window.SizeChanged += OnWindowLocationChanged;
         _window.IsVisibleChanged += OnWindowIsVisibleChanged;
         _window.Closing += OnWindowClosing;
         _savePositionTimer = new DispatcherTimer(DispatcherPriority.Background, _window.Dispatcher)
@@ -238,6 +240,7 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
         if (_window is not null)
         {
             _window.LocationChanged -= OnWindowLocationChanged;
+            _window.SizeChanged -= OnWindowLocationChanged;
             _window.IsVisibleChanged -= OnWindowIsVisibleChanged;
             _window.Closing -= OnWindowClosing;
         }
@@ -314,7 +317,7 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
         try
         {
             _window?.UpdateLayout();
-            RestoreWindowPosition(_activeSmallWindowMode);
+            RestoreWindowPosition(_activeSmallWindowMode, restoreSize: false);
         }
         finally
         {
@@ -368,12 +371,13 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
             return;
         }
 
-        UpdateStoredPosition(isSmallWindowMode, bounds.Left, bounds.Top);
+        UpdateStoredPosition(isSmallWindowMode, bounds.Left, bounds.Top, _window.ActualWidth,
+            _window.ActualHeight, FormsScreen.FromRectangle(bounds).DeviceName);
     }
 
-    private void RestoreWindowPosition(bool isSmallWindowMode)
+    private void RestoreWindowPosition(bool isSmallWindowMode, bool restoreSize = true)
     {
-        if (!TryGetWindowBounds(out var windowBounds))
+        if (!TryGetWindowBounds(out var windowBounds) || _window is null)
         {
             return;
         }
@@ -381,22 +385,61 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
         var storedPosition = isSmallWindowMode ? SmallWindowPosition : NormalWindowPosition;
         var desiredLeft = storedPosition?.Left ?? windowBounds.Left;
         var desiredTop = storedPosition?.Top ?? windowBounds.Top;
+
+        // 位置判定要按恢复后的尺寸算，否则恢复大窗口时右下角可能落到屏幕外。
+        // 存储尺寸是 DIP，工作区是物理像素，这里先换算再交给 EnsureVisiblePosition。
+        var targetWidth = windowBounds.Width;
+        var targetHeight = windowBounds.Height;
+        if (restoreSize && storedPosition is not null)
+        {
+            // 宽度和高度各自独立判断，必须与后面逐轴恢复的条件一致；
+            // 只保存一侧尺寸的旧配置/手改配置不能按当前窗口的另一侧尺寸做可见性判断。
+            var dpi = VisualTreeHelper.GetDpi(_window);
+            if (storedPosition.Width is { } storedWidth && double.IsFinite(storedWidth))
+            {
+                targetWidth = Math.Max(1, (int)Math.Round(
+                    Math.Clamp(storedWidth, _window.MinWidth, _window.MaxWidth) * dpi.DpiScaleX));
+            }
+
+            if (storedPosition.Height is { } storedHeight && double.IsFinite(storedHeight))
+            {
+                targetHeight = Math.Max(1, (int)Math.Round(
+                    Math.Clamp(storedHeight, _window.MinHeight, _window.MaxHeight) * dpi.DpiScaleY));
+            }
+        }
+
+        if (storedPosition?.Monitor is { } monitor
+            && FormsScreen.AllScreens.FirstOrDefault(screen => screen.DeviceName == monitor) is { } screen
+            && !screen.WorkingArea.Contains(desiredLeft, desiredTop))
+        {
+            desiredLeft = screen.WorkingArea.Left;
+            desiredTop = screen.WorkingArea.Top;
+        }
+
         var correctedPosition = EnsureVisiblePosition(
             desiredLeft,
             desiredTop,
-            windowBounds.Width,
-            windowBounds.Height);
+            targetWidth,
+            targetHeight);
 
-        var handle = new WindowInteropHelper(_window!).Handle;
+        var handle = new WindowInteropHelper(_window).Handle;
         if (handle != IntPtr.Zero &&
             (windowBounds.Left != correctedPosition.Left || windowBounds.Top != correctedPosition.Top))
         {
             WindowNativeMethods.MoveWindow(handle, correctedPosition.Left, correctedPosition.Top);
         }
 
-        if (storedPosition is not null)
+        if (restoreSize && storedPosition is not null && _window.WindowState == WindowState.Normal)
         {
-            UpdateStoredPosition(isSmallWindowMode, correctedPosition.Left, correctedPosition.Top);
+            if (storedPosition.Width is { } width && double.IsFinite(width))
+            {
+                _window.Width = Math.Clamp(width, _window.MinWidth, _window.MaxWidth);
+            }
+
+            if (storedPosition.Height is { } height && double.IsFinite(height))
+            {
+                _window.Height = Math.Clamp(height, _window.MinHeight, _window.MaxHeight);
+            }
         }
     }
 
@@ -418,15 +461,24 @@ public sealed class WindowResizeBehavior : Behavior<FrameworkElement>
         return bounds.Width > 0 && bounds.Height > 0;
     }
 
-    private void UpdateStoredPosition(bool isSmallWindowMode, int left, int top)
+    private void UpdateStoredPosition(bool isSmallWindowMode, int left, int top,
+        double width, double height, string monitor)
     {
         var currentPosition = isSmallWindowMode ? SmallWindowPosition : NormalWindowPosition;
-        if (currentPosition?.Matches(new WindowPosition(left, top)) == true)
+        if (currentPosition?.Matches(new WindowPosition(left, top)) == true
+            && currentPosition.Width == width
+            && currentPosition.Height == height
+            && currentPosition.Monitor == monitor)
         {
             return;
         }
 
-        var newPosition = new WindowPosition(left, top);
+        var newPosition = new WindowPosition(left, top)
+        {
+            Width = width,
+            Height = height,
+            Monitor = monitor
+        };
         var positionProperty = isSmallWindowMode
             ? SmallWindowPositionProperty
             : NormalWindowPositionProperty;
