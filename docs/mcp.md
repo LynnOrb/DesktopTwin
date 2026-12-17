@@ -141,7 +141,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 录制范围：`desktop_process_launch`、`desktop_wait_until`、`desktop_window_focus`，以及 `desktop_act` 的 move/click/type/key/hotkey/scroll/drag/mouse_button/invoke/set_value/focus。低层鼠标/键盘、终端、会话、观察/截图不录制。
 
-每个 act 步骤保存窗口锚点（标题/类名）和 UIA 元素锚点（automationId/name/className/controlType）；回放重新解析，找不到或不唯一时以 `procedure_resolve_failed` 停止。
+每个 act 步骤保存窗口锚点（标题/类名）和 UIA 元素锚点（automationId/name/className/controlType）；回放重新解析，找不到或不唯一时以 `procedure_resolve_failed` 停止。记录了标题但所有同类窗口标题都未匹配时也会失败，不会回退到唯一的同类窗口。
 
 ```text
 desktop_procedure_record_start {"name":"notepad-smoke","overwrite":true}
@@ -159,7 +159,7 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 - `dryRun=true` 只解析锚点，launch 之后才存在的窗口返回 `deferred=true`；
 - `stopOnUnverified=true`（默认）遇到 `unverifiable`/`suspected_noop` 停止；
 - 回放保留步骤的 `delivery`，后台操作仍不抢焦点；
-- 保存失败返回 `procedure_save_failed`（`canDiscard=true`），可重试或传 `discard=true` 放弃录制；
+- 保存时再次执行 `overwrite` 约束：`overwrite=false` 的录制期间若出现同名流程，停止时返回 `procedure_exists`（`canDiscard=true`），保留已有文件；保存失败返回 `procedure_save_failed`（`canDiscard=true`），可重试或传 `discard=true` 放弃录制；
 - 删除流程默认执行与加载相同的校验；文件内容损坏或名称不一致时返回 `procedure_invalid`，传 `force=true` 可按文件名强制删除并带 `forced=true`；
 - 保存到 `%AppData%\DesktopTwin\procedures\<name>.json`；名称限字母、数字、`_`、`-`，最多 64 字符；单文件 1 MiB、最多 200 步；`speed` 范围 0.5–2.0。
 
@@ -441,6 +441,7 @@ RDP 子会话中的 SessionAgent（默认管理员）
 | `frame_stale` | 帧对应的窗口已移动/缩放或关闭；重新 `desktop_observe` 或截图后再操作 |
 | `input_busy` | 输入队列已满或前一个输入尚未完成；等待后重试 |
 | `input_timeout` / `operation_timeout` | 输入或操作超过代理截止时间；重新 observe 后再决定是否重试 |
+| `procedure_exists` | 流程已存在；开始录制或保存前用 `overwrite=true` 显式允许覆盖，或换一个名称 |
 | `procedure_save_failed` | 流程保存失败；检查磁盘/目录权限后重试，或 `desktop_procedure_record_stop(discard=true)` 放弃录制 |
 | `window_offscreen` | 先 `desktop_window_focus(ensureVisible=true)` |
 | `invalid_coordinates` | 坐标超出虚拟屏幕；用 `desktop_status`/`observe` 获取边界 |

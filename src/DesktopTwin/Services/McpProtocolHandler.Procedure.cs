@@ -160,6 +160,7 @@ internal sealed partial class McpProtocolHandler
                     RedactPasswords = redactPasswords
                 }
             };
+            _recordingOverwrite = overwrite;
         }
 
         return Result(id, BuildJsonResult(new JsonObject
@@ -174,10 +175,12 @@ internal sealed partial class McpProtocolHandler
     private JsonObject ProcedureRecordStop(JsonNode? id, JsonObject arguments)
     {
         McpProcedure? procedure;
+        bool overwrite;
         lock (_procedureLock)
         {
             // 先保留录制，保存成功后再清除；保存失败时调用方可以重试或放弃。
             procedure = _recording;
+            overwrite = _recordingOverwrite;
         }
 
         if (procedure is null)
@@ -195,6 +198,7 @@ internal sealed partial class McpProtocolHandler
                 if (ReferenceEquals(_recording, procedure))
                 {
                     _recording = null;
+                    _recordingOverwrite = false;
                 }
             }
 
@@ -214,6 +218,7 @@ internal sealed partial class McpProtocolHandler
                 if (ReferenceEquals(_recording, procedure))
                 {
                     _recording = null;
+                    _recordingOverwrite = false;
                 }
             }
 
@@ -224,7 +229,18 @@ internal sealed partial class McpProtocolHandler
 
         try
         {
-            _procedureStore.Save(procedure);
+            _procedureStore.Save(procedure, overwrite);
+        }
+        catch (McpProcedureException exception) when (exception.Code == "procedure_exists")
+        {
+            return Result(id, ToolError(
+                "procedure_exists",
+                exception.Message,
+                new JsonObject
+                {
+                    ["canDiscard"] = true,
+                    ["name"] = procedure.Name
+                }));
         }
         catch (Exception exception) when (exception is McpProcedureException
                                               or IOException
@@ -246,6 +262,7 @@ internal sealed partial class McpProtocolHandler
             if (ReferenceEquals(_recording, procedure))
             {
                 _recording = null;
+                _recordingOverwrite = false;
             }
         }
 
@@ -871,9 +888,11 @@ internal sealed partial class McpProtocolHandler
             {
                 return (null, $"窗口锚点匹配到 {titleMatches.Count} 个窗口，拒绝猜测。");
             }
-            else if (matches.Count > 1)
+            else
             {
-                return (null, $"窗口锚点匹配到 {matches.Count} 个窗口，标题也已变化，拒绝猜测。");
+                // 已记录标题但没有命中时不能退回“唯一的同类窗口”：同一应用的
+                // 另一份文档也可能类名相同、标题不同，继续执行会把输入发给错误目标。
+                return (null, $"窗口锚点标题未匹配（title={anchor.Title}），拒绝猜测。");
             }
         }
 

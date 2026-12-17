@@ -73,6 +73,7 @@ internal sealed class SessionAgentControlClient : IMcpAgentBridge
         CancellationToken cancellationToken)
     {
         var requestId = Guid.NewGuid().ToString("N");
+        var deadlineMs = DeadlineMillisecondsFor(operation);
         var request = new JsonObject
         {
             ["id"] = requestId,
@@ -80,7 +81,7 @@ internal sealed class SessionAgentControlClient : IMcpAgentBridge
             ["args"] = arguments.ValueKind == JsonValueKind.Object
                 ? JsonNode.Parse(arguments.GetRawText())
                 : new JsonObject(),
-            ["deadlineMs"] = DeadlineMillisecondsFor(operation)
+            ["deadlineMs"] = deadlineMs
         };
 
         var payload = JsonSerializer.SerializeToUtf8Bytes(request);
@@ -89,6 +90,8 @@ internal sealed class SessionAgentControlClient : IMcpAgentBridge
             return McpAgentResult.Failure("request_too_large", "工具参数超过 8 MiB 限制。");
         }
 
+        using var requestDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        requestDeadline.CancelAfter(deadlineMs);
         try
         {
             using var pipe = new NamedPipeClientStream(
@@ -105,11 +108,11 @@ internal sealed class SessionAgentControlClient : IMcpAgentBridge
             var frame = new byte[4 + payload.Length];
             BinaryPrimitives.WriteInt32LittleEndian(frame, payload.Length);
             payload.CopyTo(frame.AsSpan(4));
-            await pipe.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
-            await pipe.FlushAsync(cancellationToken).ConfigureAwait(false);
+            await pipe.WriteAsync(frame, requestDeadline.Token).ConfigureAwait(false);
+            await pipe.FlushAsync(requestDeadline.Token).ConfigureAwait(false);
 
             var lengthBuffer = new byte[4];
-            await ReadExactAsync(pipe, lengthBuffer, cancellationToken).ConfigureAwait(false);
+            await ReadExactAsync(pipe, lengthBuffer, requestDeadline.Token).ConfigureAwait(false);
             var responseLength = BinaryPrimitives.ReadInt32LittleEndian(lengthBuffer);
             if (responseLength <= 0 || responseLength > MaxResponseBytes)
             {
@@ -119,7 +122,7 @@ internal sealed class SessionAgentControlClient : IMcpAgentBridge
             }
 
             var responseBytes = new byte[responseLength];
-            await ReadExactAsync(pipe, responseBytes, cancellationToken).ConfigureAwait(false);
+            await ReadExactAsync(pipe, responseBytes, requestDeadline.Token).ConfigureAwait(false);
 
             var envelope = JsonSerializer.Deserialize<AgentResponseEnvelope>(responseBytes);
             if (envelope is null)
@@ -145,20 +148,24 @@ internal sealed class SessionAgentControlClient : IMcpAgentBridge
 
             return McpAgentResult.Success(envelope.Result.Clone());
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested
+                                                  && !requestDeadline.IsCancellationRequested)
         {
             return McpAgentResult.Failure(
                 "agent_timeout",
                 "连接分身代理超时。请确认分身已登录，且代理正在运行。");
         }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            await TryCancelRemoteAsync(pipeName, requestId).ConfigureAwait(false);
+            return McpAgentResult.Failure(
+                "agent_timeout",
+                "分身代理执行超时，已请求取消当前操作。");
+        }
         catch (OperationCanceledException)
         {
-            if (cancellationToken.IsCancellationRequested)
-            {
-                // 宿主取消/超时时尽力通知代理停止当前操作；失败不影响原异常。
-                await TryCancelRemoteAsync(pipeName, requestId).ConfigureAwait(false);
-            }
-
+            // 宿主取消/超时时尽力通知代理停止当前操作；失败不影响原异常。
+            await TryCancelRemoteAsync(pipeName, requestId).ConfigureAwait(false);
             throw;
         }
         catch (Exception exception) when (exception is IOException

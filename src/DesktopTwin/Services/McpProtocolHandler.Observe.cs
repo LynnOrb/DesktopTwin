@@ -300,12 +300,12 @@ internal sealed partial class McpProtocolHandler
                 && baseSnapshot is not null
                 && baseSnapshot.Uia is not null)
             {
-                if (baseSnapshot.Projected)
+                if (baseSnapshot.Projected || projectedUia)
                 {
-                    // 客户端拿到的是折叠/过滤后的树，与保存的完整树不一致；
-                    // 此时返回完整当前树，让客户端替换本地基准，而不是给出空差异。
+                    // 任何一侧经过折叠/查询投影，客户端看到的树都不是完整树；
+                    // 返回当前显示树并让客户端替换本地基准，避免 diff 覆盖查询结果。
                     warnings.Add(
-                        "snapshot_projected: 基础快照经过折叠或查询，已返回完整 UIA，请替换本地基准。");
+                        "snapshot_projected: 基础或当前观察经过折叠或查询，已返回当前显示树，请替换本地基准。");
                 }
                 else
                 {

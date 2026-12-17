@@ -56,6 +56,7 @@ namespace DesktopTwinSessionAgent
             new BlockingCollection<InputWorkItem>(InputQueueCapacity);
         private int _connectionHandlers;
         private long _inputTaskStartedTicks;
+        private volatile bool _listenerReady;
         private Thread _thread;
         private Thread _inputThread;
         private Thread _heartbeatThread;
@@ -77,7 +78,11 @@ namespace DesktopTwinSessionAgent
 
             public Dictionary<string, object> Arguments;
 
-            public RequestContext Context;
+            public CancellationToken Token;
+
+            public long DeadlineTicks;
+
+            public volatile bool Abandoned;
 
             public readonly ManualResetEventSlim Done = new ManualResetEventSlim(false);
 
@@ -157,6 +162,7 @@ namespace DesktopTwinSessionAgent
                 NamedPipeServerStream pipe = null;
                 try
                 {
+                    _listenerReady = false;
                     if (Interlocked.CompareExchange(ref _connectionHandlers, 0, 0)
                         >= MaxConcurrentConnections)
                     {
@@ -165,6 +171,9 @@ namespace DesktopTwinSessionAgent
                     }
 
                     pipe = CreatePipe();
+                    // 只有接收循环真正建立监听管道后才允许刷新控制心跳；
+                    // CreatePipe 持续失败时宿主不能把代理误判为控制通道在线。
+                    _listenerReady = true;
                     pipe.WaitForConnection();
                     var accepted = pipe;
                     pipe = null;
@@ -198,6 +207,7 @@ namespace DesktopTwinSessionAgent
                 }
                 catch (Exception exception)
                 {
+                    _listenerReady = false;
                     if (pipe != null)
                     {
                         try
@@ -237,6 +247,11 @@ namespace DesktopTwinSessionAgent
 
         private bool IsControlHealthy()
         {
+            if (!_listenerReady)
+            {
+                return false;
+            }
+
             var now = Stopwatch.GetTimestamp();
             var stallTicks = (long)(ControlHeartbeatStallMilliseconds
                                     * (double)Stopwatch.Frequency / 1000.0);
@@ -833,6 +848,25 @@ namespace DesktopTwinSessionAgent
             }
         }
 
+        private static void ThrowIfInputItemStopped(InputWorkItem item)
+        {
+            if (item.Abandoned)
+            {
+                throw new AgentOperationException("cancelled", "操作已取消。");
+            }
+
+            if (item.Token.IsCancellationRequested)
+            {
+                throw new AgentOperationException("cancelled", "操作已取消。");
+            }
+
+            if (item.DeadlineTicks > 0
+                && Stopwatch.GetTimestamp() >= item.DeadlineTicks)
+            {
+                throw new AgentOperationException("operation_timeout", "操作超过截止时间。");
+            }
+        }
+
         private static bool IsInputOperation(string operation)
         {
             switch (operation)
@@ -864,7 +898,8 @@ namespace DesktopTwinSessionAgent
             {
                 Operation = operation,
                 Arguments = args,
-                Context = context
+                Token = context == null ? CancellationToken.None : context.Cancellation.Token,
+                DeadlineTicks = context == null ? 0 : context.DeadlineTicks
             };
             if (!_inputQueue.TryAdd(item))
             {
@@ -875,11 +910,38 @@ namespace DesktopTwinSessionAgent
 
             try
             {
-                item.Done.Wait();
+                while (!item.Done.IsSet)
+                {
+                    ThrowIfRequestStopped(context);
+                    var waitMs = 50;
+                    if (context != null && context.DeadlineTicks > 0)
+                    {
+                        var remainingTicks = context.DeadlineTicks - Stopwatch.GetTimestamp();
+                        if (remainingTicks <= 0)
+                        {
+                            continue;
+                        }
+
+                        var remainingMs = (long)Math.Ceiling(
+                            remainingTicks * 1000.0 / Stopwatch.Frequency);
+                        if (remainingMs < waitMs)
+                        {
+                            waitMs = (int)Math.Max(1L, remainingMs);
+                        }
+                    }
+
+                    if (item.Done.Wait(waitMs))
+                    {
+                        break;
+                    }
+                }
             }
-            finally
+            catch
             {
-                item.Done.Dispose();
+                // 排队项仍可能留在队列里；标记放弃后由输入线程跳过，不能再访问
+                // 已随请求释放的 RequestContext/取消令牌源。
+                item.Abandoned = true;
+                throw;
             }
 
             if (item.Error != null)
@@ -904,13 +966,9 @@ namespace DesktopTwinSessionAgent
             {
                 try
                 {
-                    ThrowIfRequestStopped(item.Context);
+                    ThrowIfInputItemStopped(item);
                     Interlocked.Exchange(ref _inputTaskStartedTicks, Stopwatch.GetTimestamp());
-                    InputExecutionContext.Enter(
-                        item.Context == null
-                            ? CancellationToken.None
-                            : item.Context.Cancellation.Token,
-                        item.Context == null ? 0 : item.Context.DeadlineTicks);
+                    InputExecutionContext.Enter(item.Token, item.DeadlineTicks);
                     try
                     {
                         item.Result = ExecuteInputOperation(item.Operation, item.Arguments);
@@ -1799,9 +1857,8 @@ namespace DesktopTwinSessionAgent
                 var remaining = dueMs - stopwatch.ElapsedMilliseconds;
                 while (remaining > 0)
                 {
-                    InputExecutionContext.ThrowIfStopped();
                     var slice = (int)Math.Min(remaining, 100L);
-                    Thread.Sleep(slice);
+                    WaitCancellable(slice);
                     remaining -= slice;
                 }
             }
@@ -1876,7 +1933,7 @@ namespace DesktopTwinSessionAgent
             long windowId;
             var point = ResolveWindowPoint(args, x, y, out windowId);
             MoveMouse(point.X, point.Y);
-            Thread.Sleep(15);
+            WaitCancellable(15);
             if (validateBeforeMouseDown != null)
             {
                 if (!validateBeforeMouseDown())
@@ -1906,7 +1963,7 @@ namespace DesktopTwinSessionAgent
                 SendMousePress(flags.Down, flags.Up, holdMs);
                 if (i + 1 < clicks)
                 {
-                    Thread.Sleep(70);
+                    WaitCancellable(70);
                 }
             }
 
@@ -1992,13 +2049,13 @@ namespace DesktopTwinSessionAgent
             }
 
             MoveMouse(fromPoint.X, fromPoint.Y);
-            Thread.Sleep(15);
+            WaitCancellable(15);
             SendMouse(flags.Down);
             try
             {
                 if (holdMs > 0)
                 {
-                    Thread.Sleep(holdMs);
+                    WaitCancellable(holdMs);
                 }
 
                 var started = Stopwatch.StartNew();
@@ -2009,9 +2066,8 @@ namespace DesktopTwinSessionAgent
                     var remaining = targetMilliseconds - started.ElapsedMilliseconds;
                     while (remaining > 0)
                     {
-                        InputExecutionContext.ThrowIfStopped();
                         var slice = (int)Math.Min(remaining, 100L);
-                        Thread.Sleep(slice);
+                        WaitCancellable(slice);
                         remaining -= slice;
                     }
 
@@ -2058,7 +2114,7 @@ namespace DesktopTwinSessionAgent
             long windowId;
             var point = ResolveWindowPoint(args, x, y, out windowId);
             MoveMouse(point.X, point.Y);
-            Thread.Sleep(15);
+            WaitCancellable(15);
             if (windowId > 0 && !PointBelongsToWindow(windowId, point.X, point.Y))
             {
                 throw new AgentOperationException(
@@ -2375,7 +2431,7 @@ namespace DesktopTwinSessionAgent
                     SendKeyPress(virtualKey, extended, holdMs);
                     if (i + 1 < repeat)
                     {
-                        Thread.Sleep(40);
+                        WaitCancellable(40);
                     }
                 }
             }
@@ -2444,16 +2500,18 @@ namespace DesktopTwinSessionAgent
             {
                 for (var i = 0; i < modifiers.Count; i++)
                 {
+                    InputExecutionContext.ThrowIfStopped();
                     var vk = modifiers[i];
                     SendVirtualKey(vk, ExtendedKeys.Contains(vk), true);
                     pressed.Add(vk);
                 }
 
+                InputExecutionContext.ThrowIfStopped();
                 SendVirtualKey(primary, ExtendedKeys.Contains(primary), true);
                 primaryPressed = true;
                 if (holdMs > 0)
                 {
-                    Thread.Sleep(holdMs);
+                    WaitCancellable(holdMs);
                 }
 
                 SendVirtualKey(primary, ExtendedKeys.Contains(primary), false);
@@ -3455,17 +3513,22 @@ namespace DesktopTwinSessionAgent
             var lParam = (IntPtr)((y << 16) | (x & 0xFFFF));
             for (var i = 0; i < clicks; i++)
             {
+                InputExecutionContext.ThrowIfStopped();
                 PostBackgroundMessage(window, DesktopNative.WmMouseMove, IntPtr.Zero, lParam);
                 PostBackgroundMessage(window, downMessage, new IntPtr(keyState), lParam);
-                if (holdMs > 0)
+                try
                 {
-                    Thread.Sleep(holdMs);
+                    WaitCancellable(holdMs);
+                }
+                finally
+                {
+                    // 即使按住期间被取消，也必须向目标窗口补发抬起消息。
+                    PostBackgroundMessage(window, upMessage, IntPtr.Zero, lParam);
                 }
 
-                PostBackgroundMessage(window, upMessage, IntPtr.Zero, lParam);
                 if (i + 1 < clicks)
                 {
-                    Thread.Sleep(70);
+                    WaitCancellable(70);
                 }
             }
         }
@@ -3484,6 +3547,21 @@ namespace DesktopTwinSessionAgent
             }
         }
 
+        private static void WaitCancellable(int milliseconds)
+        {
+            var remaining = Math.Max(0, milliseconds);
+            while (remaining > 0)
+            {
+                InputExecutionContext.ThrowIfStopped();
+                var slice = Math.Min(remaining, 50);
+                Thread.Sleep(slice);
+                remaining -= slice;
+            }
+
+            // 最后一片结束后再检查一次，避免取消后仍继续下一次投递或返回成功。
+            InputExecutionContext.ThrowIfStopped();
+        }
+
         private static void SendMousePress(uint down, uint up, int holdMs = 20)
         {
             var downSent = false;
@@ -3491,15 +3569,7 @@ namespace DesktopTwinSessionAgent
             {
                 SendMouse(down);
                 downSent = true;
-                var remaining = holdMs;
-                while (remaining > 0)
-                {
-                    InputExecutionContext.ThrowIfStopped();
-                    var slice = Math.Min(remaining, 50);
-                    Thread.Sleep(slice);
-                    remaining -= slice;
-                }
-
+                WaitCancellable(holdMs);
                 SendMouse(up);
                 downSent = false;
             }
@@ -3526,15 +3596,7 @@ namespace DesktopTwinSessionAgent
             {
                 SendVirtualKey(virtualKey, extended, true);
                 downSent = true;
-                var remaining = holdMs;
-                while (remaining > 0)
-                {
-                    InputExecutionContext.ThrowIfStopped();
-                    var slice = Math.Min(remaining, 50);
-                    Thread.Sleep(slice);
-                    remaining -= slice;
-                }
-
+                WaitCancellable(holdMs);
                 SendVirtualKey(virtualKey, extended, false);
                 downSent = false;
             }

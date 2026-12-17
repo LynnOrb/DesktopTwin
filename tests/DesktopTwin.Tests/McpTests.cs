@@ -1278,6 +1278,23 @@ public sealed class McpProtocolHandlerTests
     }
 
     [Fact]
+    public async Task observe拒绝同时使用query和diffFromSnapshotId()
+    {
+        var bridge = new RecordingBridge();
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_observe","arguments":{"includeScreenshot":false,"includeWindows":false,"includeFocus":false,"diffFromSnapshotId":"snapshot-1","query":"确定","diffOnly":true}}}
+            """), CancellationToken.None);
+
+        Assert.True(response!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Equal(
+            "invalid_arguments",
+            response["result"]!["structuredContent"]!["code"]!.GetValue<string>());
+        Assert.Contains("不能同时使用", response["result"]!["structuredContent"]!["message"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task act快照过期时返回工具错误()
     {
         var handler = new McpProtocolHandler(new RecordingBridge(), () => "DesktopTwin.AgentControl.test");
@@ -2484,6 +2501,119 @@ public sealed class McpProtocolHandlerTests
     }
 
     [Fact]
+    public void procedure_store未授权覆盖时保留旧文件()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "dt-proc-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new McpProcedureStore(directory);
+            store.Save(new McpProcedure
+            {
+                Name = "demo",
+                Description = "旧流程",
+                Steps =
+                {
+                    new McpProcedureStep
+                    {
+                        Type = "wait",
+                        Arguments = new JsonObject { ["timeoutMs"] = 100 }
+                    }
+                }
+            });
+
+            var conflict = Assert.Throws<McpProcedureException>(() => store.Save(new McpProcedure
+            {
+                Name = "demo",
+                Description = "新流程",
+                Steps =
+                {
+                    new McpProcedureStep
+                    {
+                        Type = "wait",
+                        Arguments = new JsonObject { ["timeoutMs"] = 200 }
+                    }
+                }
+            }, overwrite: false));
+
+            Assert.Equal("procedure_exists", conflict.Code);
+            var loaded = store.LoadOrThrow("demo");
+            Assert.Equal("旧流程", loaded.Description);
+            Assert.Equal(100, loaded.Steps[0].Arguments["timeoutMs"]!.GetValue<int>());
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task procedure未授权覆盖录制在保存时报告冲突()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "dt-rec-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new McpProcedureStore(directory);
+            var handler = new McpProtocolHandler(
+                new RecordingBridge(),
+                () => "DesktopTwin.AgentControl.test",
+                procedureStore: store);
+
+            var start = await handler.HandleAsync(JsonNode.Parse("""
+                {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_procedure_record_start","arguments":{"name":"demo","overwrite":false}}}
+                """), CancellationToken.None);
+            Assert.False(start!["result"]!["isError"]!.GetValue<bool>());
+
+            var recordedAct = await handler.HandleAsync(JsonNode.Parse("""
+                {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_act","arguments":{"steps":[{"action":"wait","milliseconds":1}]}}}
+                """), CancellationToken.None);
+            Assert.False(recordedAct!["result"]!["isError"]!.GetValue<bool>());
+
+            store.Save(new McpProcedure
+            {
+                Name = "demo",
+                Description = "并发写入的流程",
+                Steps =
+                {
+                    new McpProcedureStep
+                    {
+                        Type = "wait",
+                        Arguments = new JsonObject { ["timeoutMs"] = 1 }
+                    }
+                }
+            });
+
+            var stop = await handler.HandleAsync(JsonNode.Parse("""
+                {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"desktop_procedure_record_stop","arguments":{}}}
+                """), CancellationToken.None);
+            Assert.True(stop!["result"]!["isError"]!.GetValue<bool>());
+            Assert.Equal(
+                "procedure_exists",
+                stop["result"]!["structuredContent"]!["code"]!.GetValue<string>());
+            Assert.True(stop["result"]!["structuredContent"]!["canDiscard"]!.GetValue<bool>());
+            Assert.Equal("并发写入的流程", store.LoadOrThrow("demo").Description);
+
+            var discard = await handler.HandleAsync(JsonNode.Parse("""
+                {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"desktop_procedure_record_stop","arguments":{"discard":true}}}
+                """), CancellationToken.None);
+            Assert.False(discard!["result"]!["isError"]!.GetValue<bool>());
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+    }
+
+    [Fact]
     public async Task procedure录制act并保存()
     {
         var directory = Path.Combine(
@@ -2621,6 +2751,74 @@ public sealed class McpProtocolHandlerTests
             var payload = GetToolPayloadFromResponse(response!);
             Assert.True(payload["steps"]![0]!["ok"]!.GetValue<bool>());
             Assert.Contains("elementId=7", payload["steps"]![0]!["resolved"]!.GetValue<string>());
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task procedure标题未命中时不回退唯一同类窗口()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "dt-proc-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new McpProcedureStore(directory);
+            store.Save(new McpProcedure
+            {
+                Name = "title-miss",
+                Steps =
+                {
+                    new McpProcedureStep
+                    {
+                        Type = "act",
+                        Window = new McpWindowAnchor
+                        {
+                            ClassName = "Notepad",
+                            Title = "文档 A - 记事本"
+                        },
+                        Arguments = new JsonObject { ["action"] = "click" }
+                    }
+                }
+            });
+
+            var bridge = new RecordingBridge();
+            bridge.Results["desktop_window_list"] = JsonSerializer.SerializeToElement(new
+            {
+                windows = new[]
+                {
+                    new
+                    {
+                        windowId = 20,
+                        processId = 43,
+                        title = "文档 B - 记事本",
+                        className = "Notepad",
+                        visible = true,
+                        bounds = new { left = 0, top = 0, width = 500, height = 400 }
+                    }
+                },
+                count = 1
+            });
+
+            var handler = new McpProtocolHandler(
+                bridge,
+                () => "DesktopTwin.AgentControl.test",
+                procedureStore: store);
+            var response = await handler.HandleAsync(JsonNode.Parse("""
+                {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_procedure_run","arguments":{"name":"title-miss"}}}
+                """), CancellationToken.None);
+
+            Assert.True(response!["result"]!["isError"]!.GetValue<bool>(), response.ToJsonString());
+            var payload = response["result"]!["structuredContent"]!;
+            Assert.False(payload["ok"]!.GetValue<bool>());
+            Assert.Equal("procedure_resolve_failed", payload["errorCode"]!.GetValue<string>());
+            Assert.Contains("标题未匹配", payload["steps"]![0]!["error"]!.GetValue<string>());
         }
         finally
         {

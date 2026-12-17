@@ -149,6 +149,7 @@ internal sealed class SessionAgentService : IDisposable
     private ChildSessionIdentity? _acceptedLimitedFallbackIdentity;
     private string? _hotkeyArgument;
     private string? _controlPipeArgument;
+    private volatile string? _runningControlPipe;
     private bool _hasInstalledArguments;
     private readonly Func<string?>? _controlPipeProvider;
 
@@ -909,11 +910,15 @@ internal sealed class SessionAgentService : IDisposable
                 return false;
             }
 
+            // 本次启动只解析一次控制管道：管理员尝试、普通权限回退和启动后的
+            // 握手必须使用同一个管道名，避免 _controlPipeArgument 尚未同步时
+            // 启动任务带管道而握手检查被跳过。
+            var launchControlPipe = ResolveControlPipeForLaunch();
             var ok = ChildSessionProcessLauncher.RunInSession(
                 identity.SessionId,
                 identity.LogonTimeUtc,
                 AgentPath,
-                BuildManagedAgentArguments(identity),
+                BuildManagedAgentArguments(identity, launchControlPipe),
                 taskNamePrefix: "DesktopTwin-SessionAgent-",
                 runAsAdministrator: true);
             var fallbackUsed = false;
@@ -924,7 +929,7 @@ internal sealed class SessionAgentService : IDisposable
                     identity.SessionId,
                     identity.LogonTimeUtc,
                     AgentPath,
-                    BuildManagedAgentArguments(identity),
+                    BuildManagedAgentArguments(identity, launchControlPipe),
                     taskNamePrefix: "DesktopTwin-SessionAgent-",
                     runAsAdministrator: false);
                 fallbackUsed = ok;
@@ -977,8 +982,8 @@ internal sealed class SessionAgentService : IDisposable
             // 身份对应的管道握手成功，否则停止本次实例，不能把没有控制
             // 通道的代理报告为在线。
             if (ok
-                && !string.IsNullOrWhiteSpace(_controlPipeArgument)
-                && !TryProbeControlPipe(_controlPipeArgument))
+                && !string.IsNullOrWhiteSpace(launchControlPipe)
+                && !TryProbeControlPipe(launchControlPipe))
             {
                 AppLog.Warn("分身端控制管道未能完成握手，停止本次启动的代理。");
                 TryStopExistingAgentProcess(identity, out _);
@@ -991,6 +996,9 @@ internal sealed class SessionAgentService : IDisposable
 
             if (ok)
             {
+                // 记录本次实际启动并完成握手的运行实例管道；它可能来自看门狗
+                // 启动前重新读取的 provider，不能反向覆盖已安装配置快照。
+                _runningControlPipe = launchControlPipe;
                 if (fallbackUsed)
                 {
                     // 通知必须等身份和控制通道都确认后再发布，避免过期会话
@@ -1086,8 +1094,8 @@ internal sealed class SessionAgentService : IDisposable
             return false;
         }
 
-        // 仅当安装了 MCP 控制管道时才要求控制心跳；纯热键代理没有控制服务器。
-        return string.IsNullOrWhiteSpace(_controlPipeArgument)
+        // 仅当运行实例安装了 MCP 控制管道时才要求控制心跳；纯热键代理没有控制服务器。
+        return string.IsNullOrWhiteSpace(GetRunningControlPipe())
                || IsControlHeartbeatFresh();
     }
 
@@ -1098,7 +1106,7 @@ internal sealed class SessionAgentService : IDisposable
     public bool ShouldRestartUnresponsiveAgent()
     {
         if (_disposed
-            || string.IsNullOrWhiteSpace(_controlPipeArgument)
+            || string.IsNullOrWhiteSpace(GetRunningControlPipe())
             || !HasLiveAgentProcess())
         {
             return false;
@@ -2015,6 +2023,7 @@ internal sealed class SessionAgentService : IDisposable
 
         _hasInstalledArguments = false;
         _controlPipeArgument = null;
+        _runningControlPipe = null;
         return true;
     }
 
@@ -2151,6 +2160,19 @@ internal sealed class SessionAgentService : IDisposable
     }
 
     /// <summary>
+    /// 返回当前运行实例真正使用的控制管道：优先使用最近一次启动握手确认的
+    /// 管道，未记录时退回已安装配置。两者分开保存，避免看门狗提前启动时
+    /// 把临时解析值写进安装快照，也避免在线检查把已带管道的代理解释成纯热键。
+    /// </summary>
+    private string? GetRunningControlPipe()
+    {
+        var running = _runningControlPipe;
+        return !string.IsNullOrWhiteSpace(running)
+            ? running
+            : _controlPipeArgument;
+    }
+
+    /// <summary>
     /// 拉起代理前重新读取当前 MCP 控制管道，避免应用启动时尚未执行
     /// <see cref="EnsureInstalled"/>、但看门狗已经重启代理的竞态：那种情况下
     /// 旧实现会用一个没有 --control-pipe 的命令行拉起代理，MCP 永久超时。
@@ -2186,7 +2208,9 @@ internal sealed class SessionAgentService : IDisposable
     /// 自启项不携带这组参数，因为它必须能在下一次登录时启动；只有宿主主动
     /// 拉起的代理才需要证明自己仍运行在预期的那个会话里。
     /// </summary>
-    private string BuildManagedAgentArguments(ChildSessionIdentity identity)
+    private string BuildManagedAgentArguments(
+        ChildSessionIdentity identity,
+        string? controlPipe)
     {
         if (!identity.IsComplete)
         {
@@ -2196,7 +2220,7 @@ internal sealed class SessionAgentService : IDisposable
         var process = Process.GetCurrentProcess();
         return BuildAgentArguments(
             _hotkeyArgument,
-            ResolveControlPipeForLaunch(),
+            controlPipe,
             process.SessionId,
             identity.SessionId,
             identity.LogonTimeUtc);

@@ -69,6 +69,7 @@ internal sealed partial class McpProtocolHandler
     private readonly object _procedureLock = new();
     private readonly bool _textOnly;
     private McpProcedure? _recording;
+    private bool _recordingOverwrite;
     private bool _replaying;
 
     private sealed class SnapshotState

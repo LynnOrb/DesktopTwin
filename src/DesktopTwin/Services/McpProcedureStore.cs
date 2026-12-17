@@ -180,7 +180,7 @@ internal sealed class McpProcedureStore
             "procedure_not_found",
             $"找不到流程：{name}");
 
-    public void Save(McpProcedure procedure)
+    public void Save(McpProcedure procedure, bool overwrite = true)
     {
         ArgumentNullException.ThrowIfNull(procedure);
         ValidateName(procedure.Name);
@@ -212,7 +212,16 @@ internal sealed class McpProcedureStore
         try
         {
             File.WriteAllText(temporary, json);
-            File.Move(temporary, path, overwrite: true);
+            try
+            {
+                File.Move(temporary, path, overwrite: overwrite);
+            }
+            catch (IOException) when (!overwrite && File.Exists(path))
+            {
+                throw new McpProcedureException(
+                    "procedure_exists",
+                    $"流程已存在：{procedure.Name}。传 overwrite=true 覆盖。");
+            }
         }
         finally
         {
