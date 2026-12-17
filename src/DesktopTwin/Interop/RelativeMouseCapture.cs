@@ -12,6 +12,7 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
     private readonly RawMouseDeltas _deltas = new();
     private RawMouseNative.Device? _previousRegistration;
     private WindowNativeMethods.NativeRect _clip;
+    private WindowNativeMethods.NativeRect _requestedClip;
     private bool _ownsClip;
     private nint _inputWindow;
     private nint _surface;
@@ -138,7 +139,7 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
 
     private bool OwnsCurrentClip(WindowNativeMethods.NativeRect bounds) =>
         _ownsClip
-        && SameClip(_clip, bounds)
+        && SameClip(_requestedClip, bounds)
         && RawMouseNative.GetClipCursor(out var current)
         && SameClip(current, _clip);
 
@@ -149,7 +150,10 @@ internal sealed class RelativeMouseCapture(Func<InputPacket, bool> send, Action<
             return false;
         }
 
-        _clip = bounds;
+        // 请求矩形可能超出虚拟屏幕，Windows 会把它裁成实际交集；
+        // 释放时必须按读回的实际矩形比对，否则会误判为被别的程序替换而不释放。
+        _requestedClip = bounds;
+        _clip = RawMouseNative.GetClipCursor(out var actual) ? actual : bounds;
         _ownsClip = true;
         return true;
     }

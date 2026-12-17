@@ -251,6 +251,14 @@ internal sealed class RelativeInputController : IDisposable
             return true;
         }
 
+        if (!ChildSessionNativeMethods.HasRdpClientFocus(_host.Handle))
+        {
+            // 焦点离开 RDP 控件后不能再把光标困在客户区内；重新点击客户区才进入限制。
+            _gameMouseState.Reset();
+            ReleasePointer();
+            return true;
+        }
+
         if (!CursorInput.TryCursor(out var point))
         {
             ReleasePointer();
@@ -259,8 +267,7 @@ internal sealed class RelativeInputController : IDisposable
 
         var capture = !_gesture.Released && Status?.CursorVisible == false
             && (Captured || (Contains(bounds, point)
-                && (_capture.HasLegacyButtons || !AnyMouseButtonDown())))
-            && ChildSessionNativeMethods.HasRdpClientFocus(_host.Handle);
+                && (_capture.HasLegacyButtons || !AnyMouseButtonDown())));
         if (!capture)
         {
             ReleasePointer();
@@ -323,13 +330,8 @@ internal sealed class RelativeInputController : IDisposable
             return false;
         }
 
-        // 桌面分身自己置顶时，普通窗口盖不住客户区；按需求不再检查其他窗口。
-        // 未置顶时才用命中测试确认光标下面是 RDP 控件，而不是覆盖窗口。
-        if (_window.Topmost)
-        {
-            return true;
-        }
-
+        // 即使桌面分身自己置顶，它自己的全屏工具栏 Popup、本地浮层等仍可能盖在
+        // RDP 控件上；必须确认光标下面确实是 RDP 控件，不能只看窗口是否置顶。
         var under = CursorInput.WindowAt(point.X, point.Y);
         return under != IntPtr.Zero
             && (under == _host.Handle || RawMouseNative.IsChild(_host.Handle, under));
