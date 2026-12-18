@@ -346,8 +346,13 @@ public sealed class McpSettings
     public string PipeName { get; set; } = string.Empty;
 
     /// <summary>
+    /// 是否允许 MCP 使用宿主侧 RDP 控件窗口截图（transport=rdp 及 auto 的 RDP 回退）。
+    /// 该路径通过 Windows.Graphics.Capture 捕获，可能绕过子会话内的截图阻止；默认允许。
+    /// </summary>
+    public bool AllowRdpScreenshot { get; set; } = true;
+
+    /// <summary>
     /// 纯文本模式：不返回截图图像，observe/act 不附带截图。
-    /// 暂无界面开关，可在 settings.json 的 mcp.textOnly 中启用。
     /// </summary>
     public bool TextOnly { get; set; }
 }

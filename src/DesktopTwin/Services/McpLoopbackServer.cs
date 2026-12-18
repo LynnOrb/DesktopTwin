@@ -55,7 +55,9 @@ internal sealed class McpLoopbackServer : IDisposable
         IMcpAgentBridge? agentBridge = null,
         Action<TcpListener>? stopListener = null,
         IMcpHostController? hostController = null,
-        bool textOnly = false)
+        bool textOnly = false,
+        Func<bool>? textOnlyProvider = null,
+        Func<bool>? allowRdpScreenshotProvider = null)
     {
         if (!McpSecretStore.IsSafeToken(accessToken))
         {
@@ -69,7 +71,9 @@ internal sealed class McpLoopbackServer : IDisposable
             agentBridge ?? new SessionAgentControlClient(),
             pipeNameProvider,
             hostController,
-            textOnly: textOnly);
+            textOnly: textOnly,
+            textOnlyProvider: textOnlyProvider,
+            allowRdpScreenshotProvider: allowRdpScreenshotProvider);
         _stopListener = stopListener ?? (static listener => listener.Stop());
         PreferredPort = preferredPort;
     }

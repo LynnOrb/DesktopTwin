@@ -442,13 +442,22 @@ internal sealed partial class McpProtocolHandler
             return Error(id, -32602, argumentError);
         }
 
-        if (_textOnly && string.Equals(toolName, "desktop_screenshot", StringComparison.Ordinal))
+        if (IsTextOnly && string.Equals(toolName, "desktop_screenshot", StringComparison.Ordinal))
         {
             return Result(id, BuildJsonResult(new JsonObject
             {
                 ["textOnly"] = true,
                 ["message"] = "text-only 模式已禁用截图；请使用 observe 的窗口和 UIA 信息。"
             }));
+        }
+
+        if (McpHostController.ScreenshotTools.Contains(toolName)
+            && !IsRdpScreenshotAllowed
+            && string.Equals(ReadString(arguments["transport"]), "rdp", StringComparison.OrdinalIgnoreCase))
+        {
+            return Result(id, ToolError(
+                "rdp_screenshot_disabled",
+                "MCP 桌面控制菜单未允许 RDP 截图；请改用 transport=agent，或在菜单中开启「允许RDP截图」。"));
         }
 
         if (string.Equals(toolName, "desktop_observe", StringComparison.Ordinal))
@@ -560,6 +569,7 @@ internal sealed partial class McpProtocolHandler
             if (screenshotTool
                 && autoTransport
                 && screenshotNative
+                && IsRdpScreenshotAllowed
                 && _hostController is not null
                 && ReadInteger(arguments["zoom"]) is not > 1
                 && !ReadBoolean(arguments["grid"]))
@@ -605,6 +615,7 @@ internal sealed partial class McpProtocolHandler
                 && screenshotTool
                 && autoTransport
                 && screenshotNative
+                && IsRdpScreenshotAllowed
                 && ReadInteger(arguments["zoom"]) is not > 1
                 && !ReadBoolean(arguments["grid"]))
             {
@@ -639,6 +650,7 @@ internal sealed partial class McpProtocolHandler
         if (screenshotTool
             && autoTransport
             && screenshotNative
+            && IsRdpScreenshotAllowed
             && _hostController is not null
             && ReadInteger(arguments["zoom"]) is not > 1
             && !ReadBoolean(arguments["grid"])
