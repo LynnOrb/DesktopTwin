@@ -43,7 +43,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 ## 纯文本模式
 
-纯文本客户端可以在 `%AppData%\DesktopTwin\settings.json` 把 `mcp.textOnly` 设为 `true`，然后重启 MCP 服务（界面开关后续补）：
+纯文本客户端可在 **设置 → MCP 桌面控制** 菜单底部勾选 **纯文本模式**（也可在 `%AppData%\DesktopTwin\settings.json` 把 `mcp.textOnly` 设为 `true`）。开关立即生效，无需重启 MCP 服务：
 
 - `observe` 强制 `includeImage=never`，不附带截图；
 - `act` 强制 `screenshotAfter=false`；
@@ -51,6 +51,16 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 - `desktop_status` / `desktop_doctor` 返回 `textOnly`，便于客户端确认。
 
 该模式只影响图像，不影响 UIA、窗口和动作结果。
+
+## 允许RDP截图
+
+**设置 → MCP 桌面控制** 菜单底部的 **允许RDP截图**（`mcp.allowRdpScreenshot`）控制宿主侧 `Windows.Graphics.Capture` 路径，默认允许：
+
+- 允许时，`desktop_screenshot` 的 `transport=rdp` 走主进程 RDP 控件窗口捕获；`transport=auto` 在代理截图失败或纯黑时也可回退到 RDP；
+- 关闭时，显式 `transport=rdp` 返回 `rdp_screenshot_disabled`，不调用主进程捕获；`transport=auto` 只返回代理截图，不再回退 RDP；
+- `desktop_status` / `desktop_doctor` 返回 `allowRdpScreenshot` 便于确认当前策略。
+
+该路径可捕获子会话内可能被阻止截图的画面；关闭后仍可使用 `transport=agent` 的分身代理截图。两个开关只在已启用 MCP 桌面控制时显示。
 
 ## 工具
 
@@ -122,7 +132,7 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 
 `desktop_wait_until` 每 `intervalMs` 轮询：`window` 查顶层窗口，`element` 用 UIA 并可用 `valueContains`/`valueEquals` 校验文本，`process` 用 `{ processId, absent }` 等进程出现/退出；多个条件必须同一次全部满足。命中返回 `matched` 和对应对象；超时返回 `wait_timeout`。
 
-`desktop_status` 合并会话和代理信息，返回 `session`、`agentAvailable`、`agent`、`agentCompatible`、`requiredAgentApiVersion` 和后台操作摘要。`desktop_doctor` 额外返回 `version`、`agentApiVersion`、`logDirectory`、`metrics`（最近截图/UIA、最近 20 次调用、按工具的 `tools`/`totals` 统计），不修改状态。
+`desktop_status` 合并会话和代理信息，返回 `session`、`agentAvailable`、`agent`、`agentCompatible`、`requiredAgentApiVersion`、`textOnly`、`allowRdpScreenshot` 和后台操作摘要。`desktop_doctor` 额外返回 `version`、`agentApiVersion`、`logDirectory`、`metrics`（最近截图/UIA、最近 20 次调用、按工具的 `tools`/`totals` 统计），不修改状态。
 
 工具结果同时写入 `content[type=text]` 和 `structuredContent`；错误结果至少包含 `code`、`message`、`retryable`，并可能带 `hint` 和安全的 `next_call`（例如重新 observe）。
 
@@ -442,6 +452,7 @@ RDP 子会话中的 SessionAgent（默认管理员）
 | `input_busy` | 输入队列已满或前一个输入尚未完成；等待后重试 |
 | `input_timeout` / `operation_timeout` | 输入或操作超过代理截止时间；重新 observe 后再决定是否重试 |
 | `procedure_exists` | 流程已存在；开始录制或保存前用 `overwrite=true` 显式允许覆盖，或换一个名称 |
+| `rdp_screenshot_disabled` | 未允许 RDP 截图；改用 `transport=agent`，或在「MCP 桌面控制」菜单开启 **允许RDP截图** |
 | `procedure_save_failed` | 流程保存失败；检查磁盘/目录权限后重试，或 `desktop_procedure_record_stop(discard=true)` 放弃录制 |
 | `window_offscreen` | 先 `desktop_window_focus(ensureVisible=true)` |
 | `invalid_coordinates` | 坐标超出虚拟屏幕；用 `desktop_status`/`observe` 获取边界 |

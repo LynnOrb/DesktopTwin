@@ -325,6 +325,140 @@ public sealed class McpProtocolHandlerTests
     }
 
     [Fact]
+    public async Task 禁用rdp截图时显式rdp被拒绝且不调用主进程()
+    {
+        var bridge = new RecordingBridge();
+        var host = new RecordingHostController();
+        var handler = new McpProtocolHandler(
+            bridge,
+            () => "DesktopTwin.AgentControl.test",
+            host,
+            allowRdpScreenshot: false);
+
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_screenshot","arguments":{"transport":"rdp","scale":"native"}}}
+            """), CancellationToken.None);
+
+        Assert.True(response!["result"]!["isError"]!.GetValue<bool>());
+        var payload = response["result"]!["structuredContent"]!;
+        Assert.Equal("rdp_screenshot_disabled", payload["code"]!.GetValue<string>());
+        Assert.Contains("允许RDP截图", payload["hint"]!.GetValue<string>());
+        Assert.Null(host.LastToolName);
+        Assert.Null(bridge.LastOperation);
+    }
+
+    [Fact]
+    public async Task 禁用rdp截图时auto纯黑不回退主进程()
+    {
+        var black = CreateSolidPng(System.Drawing.Color.Black);
+        var red = CreateSolidPng(System.Drawing.Color.Red);
+        var bridge = new RecordingBridge
+        {
+            ResultOverride = JsonSerializer.SerializeToElement(new
+            {
+                data = black,
+                mimeType = "image/png",
+                width = 4,
+                height = 4
+            })
+        };
+        var host = new RecordingHostController
+        {
+            Result = McpHostResult.Success(new JsonObject
+            {
+                ["data"] = red,
+                ["mimeType"] = "image/png",
+                ["width"] = 4,
+                ["height"] = 4
+            })
+        };
+        var handler = new McpProtocolHandler(
+            bridge,
+            () => "DesktopTwin.AgentControl.test",
+            host,
+            allowRdpScreenshot: false);
+
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_screenshot","arguments":{"transport":"auto","scale":"native"}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Equal("desktop_screenshot", bridge.LastOperation);
+        Assert.Null(host.LastToolName);
+        Assert.Equal("image", response["result"]!["content"]![0]!["type"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task mcp菜单开关通过提供器即时生效()
+    {
+        var allowRdp = true;
+        var textOnly = false;
+        var hostCalls = 0;
+        var bridge = new RecordingBridge();
+        var host = new RecordingHostController
+        {
+            Executor = (toolName, _, _) =>
+            {
+                if (toolName != "desktop_screenshot")
+                {
+                    return Task.FromResult(McpHostResult.Success(new JsonObject
+                    {
+                        ["connected"] = true,
+                        ["sessionId"] = 3
+                    }));
+                }
+
+                hostCalls++;
+                return Task.FromResult(McpHostResult.Success(new JsonObject
+                {
+                    ["data"] = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+                    ["mimeType"] = "image/png",
+                    ["width"] = 1,
+                    ["height"] = 1
+                }));
+            }
+        };
+        var handler = new McpProtocolHandler(
+            bridge,
+            () => "DesktopTwin.AgentControl.test",
+            host,
+            textOnlyProvider: () => textOnly,
+            allowRdpScreenshotProvider: () => allowRdp);
+
+        var allowed = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_screenshot","arguments":{"transport":"rdp"}}}
+            """), CancellationToken.None);
+        Assert.False(allowed!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Equal(1, hostCalls);
+
+        allowRdp = false;
+        var denied = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_screenshot","arguments":{"transport":"rdp"}}}
+            """), CancellationToken.None);
+        Assert.True(denied!["result"]!["isError"]!.GetValue<bool>());
+        Assert.Equal(
+            "rdp_screenshot_disabled",
+            denied["result"]!["structuredContent"]!["code"]!.GetValue<string>());
+        Assert.Equal(1, hostCalls);
+
+        textOnly = true;
+        var textOnlyShot = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"desktop_screenshot","arguments":{}}}
+            """), CancellationToken.None);
+        Assert.False(textOnlyShot!["result"]!["isError"]!.GetValue<bool>());
+        Assert.True(GetToolPayloadFromResponse(textOnlyShot)["textOnly"]!.GetValue<bool>());
+        Assert.Null(bridge.LastOperation);
+
+        var status = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"desktop_status","arguments":{}}}
+            """), CancellationToken.None);
+        var statusPayload = GetToolPayloadFromResponse(status!);
+        Assert.True(statusPayload["textOnly"]!.GetValue<bool>());
+        Assert.False(statusPayload["allowRdpScreenshot"]!.GetValue<bool>());
+        Assert.Equal(1, hostCalls);
+    }
+
+    [Fact]
     public async Task 普通结束进程失败时不回退主进程()
     {
         var bridge = new RecordingBridge { FailureCode = "access_denied" };

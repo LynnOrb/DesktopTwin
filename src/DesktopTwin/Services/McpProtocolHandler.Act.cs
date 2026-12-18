@@ -25,7 +25,7 @@ internal sealed partial class McpProtocolHandler
             return Result(id, ToolError("agent_unavailable", "分身控制通道尚未启动。"));
         }
 
-        if (_textOnly)
+        if (IsTextOnly)
         {
             arguments["screenshotAfter"] = false;
         }

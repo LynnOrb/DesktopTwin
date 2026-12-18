@@ -68,6 +68,9 @@ internal sealed partial class McpProtocolHandler
     private readonly McpProcedureStore _procedureStore;
     private readonly object _procedureLock = new();
     private readonly bool _textOnly;
+    private readonly Func<bool>? _textOnlyProvider;
+    private readonly bool _allowRdpScreenshot;
+    private readonly Func<bool>? _allowRdpScreenshotProvider;
     private McpProcedure? _recording;
     private bool _recordingOverwrite;
     private bool _replaying;
@@ -98,12 +101,18 @@ internal sealed partial class McpProtocolHandler
         IMcpHostController? hostController = null,
         McpProcedureStore? procedureStore = null,
         string? browserStatePath = null,
-        bool textOnly = false)
+        bool textOnly = false,
+        Func<bool>? textOnlyProvider = null,
+        bool allowRdpScreenshot = true,
+        Func<bool>? allowRdpScreenshotProvider = null)
     {
         _agentBridge = agentBridge;
         _pipeNameProvider = pipeNameProvider;
         _hostController = hostController;
         _textOnly = textOnly;
+        _textOnlyProvider = textOnlyProvider;
+        _allowRdpScreenshot = allowRdpScreenshot;
+        _allowRdpScreenshotProvider = allowRdpScreenshotProvider;
         _procedureStore = procedureStore ?? new McpProcedureStore();
         _browserStatePath = browserStatePath
                             ?? Path.Combine(
@@ -111,6 +120,13 @@ internal sealed partial class McpProtocolHandler
                                 "DesktopTwin",
                                 "browsers.json");
     }
+
+    /// <summary>运行时从设置读取，界面开关切换后无需重启 MCP 服务。</summary>
+    private bool IsTextOnly => _textOnlyProvider?.Invoke() ?? _textOnly;
+
+    /// <summary>是否允许宿主侧 RDP 截图及 auto 模式的 RDP 回退。</summary>
+    private bool IsRdpScreenshotAllowed =>
+        _allowRdpScreenshotProvider?.Invoke() ?? _allowRdpScreenshot;
 
     public async Task<JsonNode?> HandleAsync(
         JsonNode? message,
@@ -222,7 +238,7 @@ internal sealed partial class McpProtocolHandler
     /// </summary>
     private JsonObject ApplyTextOnly(JsonObject response)
     {
-        if (!_textOnly
+        if (!IsTextOnly
             || response["result"] is not JsonObject result
             || result["content"] is not JsonArray content)
         {
@@ -1165,6 +1181,9 @@ internal sealed partial class McpProtocolHandler
                     ["tool"] = "desktop_observe",
                     ["arguments"] = new JsonObject()
                 }),
+            "rdp_screenshot_disabled" => (
+                "在 DesktopTwin 的「MCP 桌面控制」菜单开启「允许RDP截图」，或改用 transport=agent。",
+                (JsonObject?)null),
             "procedure_save_failed" => (
                 "检查磁盘空间和目录权限后重试，或传 discard=true 放弃本次录制。",
                 (JsonObject?)null),

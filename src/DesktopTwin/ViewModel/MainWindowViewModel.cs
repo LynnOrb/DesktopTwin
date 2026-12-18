@@ -205,6 +205,12 @@ public partial class MainWindowViewModel : ObservableObject
     private bool _allowMcpElevated;
 
     [ObservableProperty]
+    private bool _allowRdpScreenshot;
+
+    [ObservableProperty]
+    private bool _mcpTextOnly;
+
+    [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(CopyMcpClientConfigCommand))]
     private bool _isMcpListening;
 
@@ -247,6 +253,8 @@ public partial class MainWindowViewModel : ObservableObject
             settings.Current.Automation.AutoFillCredentialDialogEnabled;
         _hasAutoLoginPassword = childSessionService.AutoLogin?.HasStoredPassword == true;
         _mcpEnabled = settings.Current.Mcp.Enabled;
+        _allowRdpScreenshot = settings.Current.Mcp.AllowRdpScreenshot;
+        _mcpTextOnly = settings.Current.Mcp.TextOnly;
         AllowMcpElevated = McpTokenStore.TryReadState().AllowElevated;
 
         // 管道名/端口仍保存在设置里；访问令牌改放管理员 ACL 保护的独立文件。
@@ -1157,6 +1165,28 @@ public partial class MainWindowViewModel : ObservableObject
                 InfoBarSeverity.Success,
                 TimeSpan.FromSeconds(7));
         }
+    }
+
+    /// <summary>
+    /// 切换是否允许 MCP 使用宿主侧 RDP 截图（含 auto 模式的 RDP 回退）。
+    /// </summary>
+    [RelayCommand]
+    private void ToggleMcpAllowRdpScreenshot()
+    {
+        AllowRdpScreenshot = !AllowRdpScreenshot;
+        _settings.Current.Mcp.AllowRdpScreenshot = AllowRdpScreenshot;
+        _settings.SaveSoon();
+    }
+
+    /// <summary>
+    /// 切换纯文本模式：MCP 不再返回截图图像，但保留 UIA、窗口和动作结果。
+    /// </summary>
+    [RelayCommand]
+    private void ToggleMcpTextOnly()
+    {
+        McpTextOnly = !McpTextOnly;
+        _settings.Current.Mcp.TextOnly = McpTextOnly;
+        _settings.SaveSoon();
     }
 
     /// <summary>
@@ -2248,7 +2278,9 @@ public partial class MainWindowViewModel : ObservableObject
                     settings.Port,
                     () => _settings.Current.Mcp.PipeName,
                     hostController: hostController,
-                    textOnly: _settings.Current.Mcp.TextOnly);
+                    textOnly: settings.TextOnly,
+                    textOnlyProvider: () => _settings.Current.Mcp.TextOnly,
+                    allowRdpScreenshotProvider: () => _settings.Current.Mcp.AllowRdpScreenshot);
                 _mcpServer.Start();
             }
 
