@@ -83,7 +83,9 @@ internal sealed class RelativeInputController : IDisposable
 
     private void ObserveGesture(int message, int key, bool alt)
     {
-        _gesture.ObserveMessage(message, key, alt || Status?.CursorVisible == true);
+        // 显式释放的清除只跟随真实 Alt 状态；远端光标是否可见由捕获分支单独判断，
+        // 否则远端光标可见时客户区点击无法结束 Ctrl+Alt 的显式释放。
+        _gesture.ObserveMessage(message, key, alt);
         var pressingAlt = (message is 0x100 or 0x104) && (key is 0x12 or 0xA4 or 0xA5);
         var releasingAlt = (message is 0x101 or 0x105) && (key is 0x12 or 0xA4 or 0xA5);
         if (pressingAlt)
@@ -240,6 +242,17 @@ internal sealed class RelativeInputController : IDisposable
                 ReleasePointer();
             }
 
+            // 显式释放状态可能跨 StopSession/重连/关闭再开启游戏鼠标保留；
+            // 提前返回前必须重新挂上点击观察器，否则下一次客户区点击无法清除 Released。
+            var releasedInputWindow = ChildSessionNativeMethods.GetRdpInputWindow(_host.Handle);
+            if (releasedInputWindow == 0 || !TryGetViewportBounds(out _))
+            {
+                Release();
+                _capture.Detach();
+                return false;
+            }
+
+            _capture.Observe(releasedInputWindow, _host.Handle);
             return true;
         }
 
