@@ -4421,6 +4421,7 @@ public sealed class McpTokenStoreTests
         settings.Mcp.AccessToken = McpSecretStore.CreateBase64Url(32);
         var json = JsonSerializer.Serialize(settings);
         Assert.DoesNotContain("AccessToken", json);
+        Assert.DoesNotContain("ShouldIsolateClipboard", json);
     }
 }
 

@@ -1568,6 +1568,37 @@ public sealed class ChildSessionService : IDisposable
     }
 
     /// <summary>
+    /// 切换 MCP「关闭剪贴板同步」。仅影响 MCP 启用时的剪贴板隔离：
+    /// 勾选时关闭 RDP 剪贴板重定向（仅留在分身内），取消勾选时恢复 RDP
+    /// 默认剪贴板同步。已连接时分发一次 RDP 重连立即应用。
+    /// </summary>
+    /// <returns>是否触发了自动重连。</returns>
+    public bool SetMcpDisableClipboardSync(bool disabled)
+    {
+        ThrowIfDisposed();
+        var settings = _settings.Current.Mcp;
+        if (settings.DisableClipboardSync == disabled)
+        {
+            return false;
+        }
+
+        settings.DisableClipboardSync = disabled;
+        _settings.SaveSoon();
+        if (!settings.Enabled)
+        {
+            return false;
+        }
+
+        var window = EnsureDesktopWindow();
+        return ReconnectForRdpSettingChange(
+            window,
+            RdpSettingChange.Clipboard,
+            Locale.Get(disabled
+                ? "Svc.Status.McpClipboardIsolationOn"
+                : "Svc.Status.McpClipboardIsolationOff"));
+    }
+
+    /// <summary>
     /// 切换系统组合键的发送位置。需要重连 RDP 才生效。
     /// </summary>
     /// <returns>是否触发了自动重连。</returns>
@@ -3863,8 +3894,9 @@ public sealed class ChildSessionService : IDisposable
         // 新建和重建控件都要重新选默认 Explorer 外壳：控件实例换了之后
         // ConnectToChildSession 会拒绝未配置外壳的连接。
         ConfigureRdpShell(window);
-        // 剪贴板隔离只跟随 MCP 开关；未启用 MCP 时保持 RDP 默认剪贴板重定向。
-        window.RdpHost.SetClipboardIsolationProvider(() => _settings.Current.Mcp.Enabled);
+        // 剪贴板隔离跟随 MCP 开关与「关闭剪贴板同步」选项；未隔离时保持 RDP 默认剪贴板重定向。
+        window.RdpHost.SetClipboardIsolationProvider(
+            () => _settings.Current.Mcp.ShouldIsolateClipboard);
 
         // 配置完再订阅：配置中途抛异常时，重建流程才能安全地把订阅补回去。
         SubscribeRdpHostEvents(window);
@@ -4583,7 +4615,7 @@ public sealed class ChildSessionService : IDisposable
 
         // 如果 MCP 是在连接过程中（状态 0/2）开启的，连接建立时按旧设置放开了
         // 剪贴板重定向。这里补一次隔离，避免 MCP 剪贴板工具桥接主桌面。
-        if (_settings.Current.Mcp.Enabled
+        if (_settings.Current.Mcp.ShouldIsolateClipboard
             && _desktopWindow?.RdpHost.ClipboardIsolationApplied != true
             && !TryStopRdpClipForClipboardIsolation(out var clipboardIsolationError))
         {
@@ -5195,6 +5227,7 @@ public sealed class ChildSessionService : IDisposable
         SystemShortcuts = 1,
         Audio = 2,
         Resolution = 4,
-        LocalGraphics = 8
+        LocalGraphics = 8,
+        Clipboard = 16
     }
 }

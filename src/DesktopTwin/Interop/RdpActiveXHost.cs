@@ -223,8 +223,8 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     }
 
     /// <summary>
-    /// 设置剪贴板隔离的取值来源。启用 MCP 时需要把 RDP 剪贴板重定向隔离在子会话内；
-    /// 未启用时必须保持 RDP 默认行为，避免升级后用户莫名失去剪贴板同步。
+    /// 设置剪贴板隔离的取值来源。MCP 启用且勾选“关闭剪贴板同步”时需要把
+    /// RDP 剪贴板重定向隔离在子会话内；否则保持 RDP 默认行为，避免用户莫名失去剪贴板同步。
     /// </summary>
     internal void SetClipboardIsolationProvider(Func<bool>? provider)
     {
@@ -492,13 +492,13 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         {
             if (!clipboardIsolationRequired)
             {
-                // 未启用 MCP：恢复 RDP 默认的剪贴板重定向。同一控件可能在
-                // 之前启用 MCP 时被写成 false，不能让它一直保留。
+                // 不要求剪贴板隔离：恢复 RDP 默认的剪贴板重定向。同一控件可能在
+                // 之前隔离时被写成 false，不能让它一直保留。
                 SetComProperty(advancedSettings, "RedirectClipboard", true);
                 return;
             }
 
-            // MCP 开启时，分身里的剪贴板读写不能经 RDP 通道桥接主桌面，
+            // MCP 要求关闭剪贴板同步时，分身里的剪贴板读写不能经 RDP 通道桥接主桌面，
             // 否则违背“只操作分身”的隔离承诺。
             SetComProperty(advancedSettings, "RedirectClipboard", false);
             var actual = GetComProperty(advancedSettings, "RedirectClipboard");
@@ -1041,7 +1041,7 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
 
     /// <summary>
     /// 在触发 RDP 原生 <c>Connect</c> 前重新读回隔离属性。
-    /// 剪贴板隔离只在启用 MCP 时要求；任一读回缺失、类型异常或不匹配时
+    /// 要求关闭剪贴板同步时检查剪贴板重定向；任一读回缺失、类型异常或不匹配时
     /// 都必须抛错且不得调用 <c>connect</c>。
     /// </summary>
     internal static void RunIsolationPreflightBeforeConnect(

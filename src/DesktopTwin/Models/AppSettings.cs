@@ -353,6 +353,19 @@ public sealed class McpSettings
     /// 纯文本模式：不返回截图图像，observe/act 不附带截图。
     /// </summary>
     public bool TextOnly { get; set; }
+
+    /// <summary>
+    /// 启用 MCP 时关闭剪贴板同步：通过 RDP 关闭剪贴板重定向并尽力结束
+    /// 子会话内的 rdpclip，避免主桌面与分身剪贴板互通。默认启用。
+    /// </summary>
+    public bool DisableClipboardSync { get; set; } = true;
+
+    /// <summary>
+    /// 当前是否应按 MCP 设置隔离剪贴板。仅当 MCP 启用且“关闭剪贴板同步”勾选时生效。
+    /// 该值由设置派生，不写入 settings.json。
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool ShouldIsolateClipboard => Enabled && DisableClipboardSync;
 }
 
 /// <summary>
