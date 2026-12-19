@@ -37,6 +37,10 @@ namespace DesktopTwinSessionAgent
         private const int MaxPendingUiaTasks = 2;
         private const int UiaCooldownMilliseconds = 15000;
         private const int MaxConcurrentConnections = 16;
+        // 普通请求占满 16 个执行名额后仍保留控制连接容量，确保取消通知能完成
+        // 认证并送达；这些槽位不能提升普通请求的并发上限。
+        private const int ReservedCancelConnections = 4;
+        private const int MaxConnectionHandlers = MaxConcurrentConnections + ReservedCancelConnections;
         private const int InputQueueCapacity = 16;
         private const int ControlHeartbeatIntervalMilliseconds = 2000;
         private const int ControlHeartbeatStallMilliseconds = 45000;
@@ -55,6 +59,7 @@ namespace DesktopTwinSessionAgent
         private readonly BlockingCollection<InputWorkItem> _inputQueue =
             new BlockingCollection<InputWorkItem>(InputQueueCapacity);
         private int _connectionHandlers;
+        private int _ordinaryHandlers;
         private long _inputTaskStartedTicks;
         private volatile bool _listenerReady;
         private Thread _thread;
@@ -164,7 +169,7 @@ namespace DesktopTwinSessionAgent
                 {
                     _listenerReady = false;
                     if (Interlocked.CompareExchange(ref _connectionHandlers, 0, 0)
-                        >= MaxConcurrentConnections)
+                        >= MaxConnectionHandlers)
                     {
                         Thread.Sleep(50);
                         continue;
@@ -372,6 +377,20 @@ namespace DesktopTwinSessionAgent
                 security);
         }
 
+        private bool TryAcquireOrdinaryConnection()
+        {
+            // 取消请求不占用普通名额；普通请求始终最多 16 个同时执行，超出后
+            // 明确拒绝，不能占住留给取消通知的预留连接。
+            var active = Interlocked.Increment(ref _ordinaryHandlers);
+            if (active <= MaxConcurrentConnections)
+            {
+                return true;
+            }
+
+            Interlocked.Decrement(ref _ordinaryHandlers);
+            return false;
+        }
+
         private void HandleConnection(NamedPipeServerStream pipe)
         {
             if (SessionAgentTokenHelper.IdentityCompromised)
@@ -414,12 +433,33 @@ namespace DesktopTwinSessionAgent
             request.TryGetValue("id", out idObject);
             var id = idObject == null ? null : Convert.ToString(idObject, CultureInfo.InvariantCulture);
             object result;
+            var ordinarySlot = false;
             try
             {
                 var operation = GetString(request, "op", true);
                 var arguments = GetDictionary(request, "args", false)
                                 ?? new Dictionary<string, object>();
-                if (String.Equals(operation, "desktop_cancel_request", StringComparison.Ordinal))
+                var isCancellation = String.Equals(
+                    operation,
+                    "desktop_cancel_request",
+                    StringComparison.Ordinal);
+                if (!isCancellation)
+                {
+                    if (!TryAcquireOrdinaryConnection())
+                    {
+                        WriteError(
+                            pipe,
+                            serializer,
+                            id,
+                            "input_busy",
+                            "分身代理普通控制连接已满，请稍后重试。");
+                        return;
+                    }
+
+                    ordinarySlot = true;
+                }
+
+                if (isCancellation)
                 {
                     var targetId = GetString(arguments, "id", true);
                     result = new Dictionary<string, object>
@@ -476,6 +516,13 @@ namespace DesktopTwinSessionAgent
                 Log("控制操作失败: " + exception);
                 WriteError(pipe, serializer, id, "internal_error", "分身代理执行操作时发生内部错误。");
                 return;
+            }
+            finally
+            {
+                if (ordinarySlot)
+                {
+                    Interlocked.Decrement(ref _ordinaryHandlers);
+                }
             }
 
             byte[] payload;

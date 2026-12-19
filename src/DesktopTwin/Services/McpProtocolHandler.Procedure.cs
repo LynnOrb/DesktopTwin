@@ -49,18 +49,29 @@ internal sealed partial class McpProtocolHandler
         WriteIndented = true
     };
 
+    /// <summary>
+    /// 单次 desktop_act 调用内解析出的内联元素信息，仅供完成后的流程录制使用；
+    /// 不写入工具参数，也不把临时 elementId 持久化到流程文件。
+    /// </summary>
+    private sealed class ActRecordingContext
+    {
+        public Dictionary<int, JsonObject> InlineElements { get; } = new();
+    }
+
     private async Task<JsonObject> CompleteToolAsync(
         string toolName,
         JsonObject? arguments,
         JsonObject response,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ActRecordingContext? actRecording = null)
     {
         if (!_replaying && arguments is not null && !IsToolError(response))
         {
             await RecordToolCallIfActiveAsync(
                     toolName,
                     arguments,
-                    cancellationToken)
+                    cancellationToken,
+                    actRecording)
                 .ConfigureAwait(false);
         }
 
@@ -979,7 +990,8 @@ internal sealed partial class McpProtocolHandler
     private async Task RecordToolCallIfActiveAsync(
         string toolName,
         JsonObject arguments,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ActRecordingContext? actRecording = null)
     {
         McpProcedure? procedure;
         lock (_procedureLock)
@@ -1003,7 +1015,11 @@ internal sealed partial class McpProtocolHandler
                 "desktop_wait_until" => RecordWait(arguments),
                 "desktop_window_focus" => await RecordFocusAsync(arguments, cancellationToken)
                     .ConfigureAwait(false),
-                "desktop_act" => await RecordActAsync(arguments, procedure, cancellationToken)
+                "desktop_act" => await RecordActAsync(
+                        arguments,
+                        procedure,
+                        cancellationToken,
+                        actRecording)
                     .ConfigureAwait(false),
                 _ => new List<McpProcedureStep>()
             };
@@ -1112,7 +1128,8 @@ internal sealed partial class McpProtocolHandler
     private async Task<List<McpProcedureStep>> RecordActAsync(
         JsonObject arguments,
         McpProcedure procedure,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ActRecordingContext? actRecording)
     {
         var steps = new List<McpProcedureStep>();
         if (arguments["steps"] is not JsonArray actSteps)
@@ -1141,9 +1158,9 @@ internal sealed partial class McpProtocolHandler
             }
         }
 
-        foreach (var node in actSteps)
+        for (var stepIndex = 0; stepIndex < actSteps.Count; stepIndex++)
         {
-            if (node is not JsonObject actStep)
+            if (actSteps[stepIndex] is not JsonObject actStep)
             {
                 continue;
             }
@@ -1180,6 +1197,15 @@ internal sealed partial class McpProtocolHandler
 
                 step.Element = elementAnchor;
             }
+            else if (actRecording?.InlineElements.TryGetValue(stepIndex, out var inlineElement) == true)
+            {
+                // 执行时由内联定位条件解析出的真实元素；回放会重新解析锚点，
+                // 不保存本次调用中的临时 elementId。
+                elementAnchor = BuildElementAnchorFromInfo(
+                    inlineElement,
+                    procedure.Options.RedactPasswords);
+                step.Element = elementAnchor;
+            }
 
             switch (action)
             {
@@ -1189,7 +1215,7 @@ internal sealed partial class McpProtocolHandler
                     CopyIfPresent(actStep, copied, "durationMs");
                     break;
                 case "click":
-                    if (elementId is null || elementId <= 0)
+                    if (elementAnchor is null)
                     {
                         CopyIfPresent(actStep, copied, "x");
                         CopyIfPresent(actStep, copied, "y");
@@ -1380,12 +1406,16 @@ internal sealed partial class McpProtocolHandler
             return null;
         }
 
-        var isPassword = false;
-        if (readPassword && info["isPassword"] is not null)
-        {
-            isPassword = ReadBoolean(info["isPassword"]);
-        }
+        return BuildElementAnchorFromInfo(info, readPassword);
+    }
 
+    private static McpElementAnchor BuildElementAnchorFromInfo(
+        JsonObject info,
+        bool readPassword)
+    {
+        var isPassword = readPassword
+                         && info["isPassword"] is not null
+                         && ReadBoolean(info["isPassword"]);
         return new McpElementAnchor
         {
             AutomationId = ReadString(info["automationId"]),
@@ -1413,7 +1443,7 @@ internal sealed partial class McpProtocolHandler
 
         if (node is JsonArray array)
         {
-            foreach (var item in array)
+            foreach (var item in array.ToList())
             {
                 SubstitutePlaceholders(item, parameters, missing);
             }

@@ -21,7 +21,8 @@ internal sealed partial class McpProtocolHandler
     {
         var toolName = ReadString(parameters["name"]) ?? "unknown";
         var started = Stopwatch.GetTimestamp();
-        var response = await CallToolAsync(id, parameters, cancellationToken)
+        var actRecording = new ActRecordingContext();
+        var response = await CallToolAsync(id, parameters, cancellationToken, actRecording)
             .ConfigureAwait(false);
 
         async Task<JsonObject> FinishAsync(JsonObject? arguments, JsonObject finalResponse)
@@ -30,7 +31,8 @@ internal sealed partial class McpProtocolHandler
                     toolName,
                     arguments,
                     finalResponse,
-                    cancellationToken)
+                    cancellationToken,
+                    actRecording)
                 .ConfigureAwait(false);
             RecordToolCall(
                 toolName,
@@ -415,7 +417,8 @@ internal sealed partial class McpProtocolHandler
     private async Task<JsonObject> CallToolAsync(
         JsonNode? id,
         JsonObject parameters,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ActRecordingContext? actRecording = null)
     {
         var toolName = ReadString(parameters["name"]);
         if (string.IsNullOrWhiteSpace(toolName))
@@ -467,7 +470,7 @@ internal sealed partial class McpProtocolHandler
 
         if (string.Equals(toolName, "desktop_act", StringComparison.Ordinal))
         {
-            return await ActAsync(id, arguments, cancellationToken).ConfigureAwait(false);
+            return await ActAsync(id, arguments, cancellationToken, actRecording).ConfigureAwait(false);
         }
 
         if (string.Equals(toolName, "desktop_wait_until", StringComparison.Ordinal))

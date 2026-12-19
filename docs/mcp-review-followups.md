@@ -101,7 +101,7 @@ coderabbit review --committed --base github/main --fresh --agent
 - **#9/#30 坐标点击缺少输入前几何复核**（`Frame.cs:474`、`Act.cs:502`）：帧只在批量开始时校验，`wait` 或录制步骤期间窗口移动后，点击仍发到旧坐标。
 - **#10 按键累计时长无上限**（`SessionAgentControlServer.cs:1731`）：`repeat=100` + `holdMs=5000` 可占住控制线程约 504 秒。
 - **#12 8 秒期限未覆盖进程输出读取**（`SessionAgentControlServer.cs:2452`）：先读 stdout/stderr 再计时，输出流不关闭会一直等待。
-- **#18 录制内联定位的元素**（`Procedure.cs:1033`）：`invoke` 只传选择器时，执行时解析出的元素没有写入录制，回放缺少 `elementId`。
+- **#18 录制内联定位的元素**（`Procedure.cs:1033`）：`invoke` 只传选择器时，执行时解析出的元素没有写入录制，回放缺少 `elementId`。（2026-12-18 已修复：录制完成时复用执行阶段解析出的真实元素锚点，不再持久化临时 `elementId`，覆盖 click/type/invoke/set_value。）
 - **#20 回放抑制使用全局标志**（`Procedure.cs:57`）：并发请求会互相抑制录制（与“难触发”第 4 项同一问题）。
 - **#26 键盘步骤分类未考虑 `mode`**（`Act.cs:366`）：`type` + `mode=unicode` 走 SendInput，但不按键盘步骤做目标窗口保护。
 - **#33 浏览器启动超时未确认进程清理**（`Browser.cs:338`）：只返回端口错误，不保留 PID，客户端无法区分“已退出”和“可能仍在运行”。
@@ -339,3 +339,23 @@ coderabbit review --committed --base github/main --fresh --agent
   - 浏览器 `.recovery` 记录尚未合并进主文件即被删除，服务重启后可能丢失仍运行实例。
   - 浏览器历史裁剪超过 32 条时可能删掉尚未确认退出的 `starting` 记录。
   - 进程树终止在 `taskkill` 失败或查询异常时仍可能报告 `terminated=true`，未确认整棵树退出。
+
+## 第十轮复核（2026-12-18，PR #22 commit 60970e2）
+
+CodeRabbit 增量复核（review `6410125674`）新增 10 条内联评论（3 Major、7 Minor）。合并前修复 3 条 Major，其余 7 条 Minor 延后。
+
+### 已修复
+
+- 参数替换遍历数组快照（`ToList()`），避免替换 `JsonArray` 元素时使枚举器失效；补充数组占位符回放测试。
+- `desktop_act` 录制会把单次调用中内联定位实际解析出的元素信息传给 `RecordActAsync`，由 `BuildElementAnchorFromInfo` 生成持久元素锚点；覆盖 click/type/invoke/set_value，不保存临时 `elementId`，并继续遵守 `redactPasswords`；补充内联 click+type（含密码脱敏）录制与 dry-run 测试。
+- 控制代理连接容量拆分为普通请求名额与取消预留名额；普通请求仍最多 16 个，满载时超出部分返回 `input_busy`，`desktop_cancel_request` 可在预留连接中完成认证并登记取消。
+
+### 延后（Minor）
+
+- `Act.cs`：仅单侧元素状态可用（`available=true`、`comparable=false`）时，`unverifiable` 会被提升为 `suspected_noop`；影响效果诊断文案，合并后修。
+- `SessionAgentControlClient.cs`：超时提示写为“已请求取消”，未区分取消帧是否实际送达；合并后改文案/返回值。
+- `McpProtocolHandler.Procedure.cs` 文档：`procedure_exists` 的说明暗示可在停止时改名称/覆盖选项，与实际参数不符；合并后修文档。
+- `docs/mcp.md`：纯文本/RDP 截图开关的手动改配置与菜单热切换生效方式未区分；合并后修文档。
+- `McpToolCatalog.cs`：等待工具说明未区分只有进程条件支持 `absent=true`；合并后修工具描述。
+- `McpProtocolHandler.Dispatch.cs`：`waitTimedOut=true` 在首次查询歧义/查询失败时也会置位；影响诊断字段，合并后改为显式结束原因。
+- `McpProtocolHandler.Dispatch.cs`：`desktop_process_launch` 等待窗口超时的指标只计入 failure，未计入 timeout；仅影响诊断统计，合并后修。

@@ -2818,6 +2818,209 @@ public sealed class McpProtocolHandlerTests
     }
 
     [Fact]
+    public async Task procedure数组参数占位符可回放()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "dt-proc-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var bridge = new RecordingBridge();
+            bridge.Results["desktop_keyboard_hotkey"] =
+                JsonSerializer.SerializeToElement(new { ok = true });
+            var store = new McpProcedureStore(directory);
+            store.Save(new McpProcedure
+            {
+                Name = "array-param",
+                Steps =
+                {
+                    new McpProcedureStep
+                    {
+                        Type = "act",
+                        Arguments = JsonNode.Parse("""
+                            {"action":"hotkey","keys":["{{modifier}}","{{key}}"],"holdMs":10,"delivery":"foreground"}
+                            """)!.AsObject()
+                    }
+                }
+            });
+            var handler = new McpProtocolHandler(
+                bridge,
+                () => "DesktopTwin.AgentControl.test",
+                procedureStore: store);
+
+            var response = await handler.HandleAsync(JsonNode.Parse("""
+                {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_procedure_run","arguments":{"name":"array-param","parameters":{"modifier":"ctrl","key":"a"},"stopOnUnverified":false}}}
+                """), CancellationToken.None);
+
+            Assert.False(response!["result"]!["isError"]!.GetValue<bool>(), response.ToJsonString());
+            var keys = bridge.ArgumentsByOperation["desktop_keyboard_hotkey"].GetProperty("keys");
+            Assert.Equal(2, keys.GetArrayLength());
+            Assert.Equal("ctrl", keys[0].GetString());
+            Assert.Equal("a", keys[1].GetString());
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task procedure录制内联定位动作并保存锚点()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "dt-proc-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var bridge = new RecordingBridge();
+            bridge.Results["desktop_window_list"] = JsonSerializer.SerializeToElement(new
+            {
+                windows = new[]
+                {
+                    new
+                    {
+                        windowId = 10,
+                        processId = 42,
+                        title = "Untitled - Notepad",
+                        className = "Notepad",
+                        visible = true,
+                        bounds = new { left = 0, top = 0, width = 500, height = 400 }
+                    }
+                },
+                count = 1
+            });
+            bridge.ResultQueues["desktop_uia_find"] = new Queue<JsonElement>(new[]
+            {
+                JsonSerializer.SerializeToElement(new
+                {
+                    elements = new[]
+                    {
+                        new
+                        {
+                            elementId = 7,
+                            name = "Save",
+                            automationId = "save",
+                            className = "Button",
+                            controlType = "Button",
+                            isPassword = false,
+                            bounds = new { left = 0, top = 0, width = 10, height = 10 }
+                        }
+                    },
+                    count = 1,
+                    truncated = false
+                }),
+                JsonSerializer.SerializeToElement(new
+                {
+                    elements = new[]
+                    {
+                        new
+                        {
+                            elementId = 8,
+                            name = "Password",
+                            automationId = "password",
+                            className = "Edit",
+                            controlType = "Edit",
+                            isPassword = true,
+                            bounds = new { left = 0, top = 20, width = 100, height = 20 }
+                        }
+                    },
+                    count = 1,
+                    truncated = false
+                })
+            });
+            bridge.Results["desktop_uia_invoke"] = JsonSerializer.SerializeToElement(new
+            {
+                elementId = 7,
+                action = "click",
+                ok = true
+            });
+            bridge.Results["desktop_keyboard_type"] = JsonSerializer.SerializeToElement(new
+            {
+                length = 6,
+                mode = "uia"
+            });
+
+            var store = new McpProcedureStore(directory);
+            var handler = new McpProtocolHandler(
+                bridge,
+                () => "DesktopTwin.AgentControl.test",
+                procedureStore: store);
+
+            var start = await handler.HandleAsync(JsonNode.Parse("""
+                {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_procedure_record_start","arguments":{"name":"inline","overwrite":true,"redactPasswords":true}}}
+                """), CancellationToken.None);
+            Assert.False(start!["result"]!["isError"]!.GetValue<bool>());
+
+            var act = await handler.HandleAsync(JsonNode.Parse("""
+                {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_act","arguments":{"windowId":10,"evidence":"none","verify":"none","steps":[{"action":"click","automationId":"save"},{"action":"type","automationId":"password","text":"secret"}]}}}
+                """), CancellationToken.None);
+            Assert.False(act!["result"]!["isError"]!.GetValue<bool>(), act.ToJsonString());
+
+            var stop = await handler.HandleAsync(JsonNode.Parse("""
+                {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"desktop_procedure_record_stop","arguments":{}}}
+                """), CancellationToken.None);
+            Assert.False(stop!["result"]!["isError"]!.GetValue<bool>(), stop.ToJsonString());
+
+            var procedure = store.LoadOrThrow("inline");
+            Assert.Equal(2, procedure.Steps.Count);
+
+            var clickStep = procedure.Steps[0];
+            Assert.NotNull(clickStep.Element);
+            Assert.Equal("save", clickStep.Element!.AutomationId);
+            Assert.Equal("Save", clickStep.Element.Name);
+            Assert.Equal("Button", clickStep.Element.ControlType);
+            Assert.Null(clickStep.Arguments["elementId"]);
+            Assert.Null(clickStep.Arguments["x"]);
+            Assert.Null(clickStep.Arguments["y"]);
+            Assert.Equal("foreground", clickStep.Arguments["delivery"]!.GetValue<string>());
+
+            var typeStep = procedure.Steps[1];
+            Assert.NotNull(typeStep.Element);
+            Assert.Equal("password", typeStep.Element!.AutomationId);
+            Assert.Equal("Edit", typeStep.Element.ControlType);
+            Assert.True(typeStep.Element.IsPassword);
+            Assert.Equal("{{password}}", typeStep.Arguments["text"]!.GetValue<string>());
+            Assert.Null(typeStep.Arguments["elementId"]);
+
+            bridge.Results["desktop_uia_find"] = JsonSerializer.SerializeToElement(new
+            {
+                elements = new[]
+                {
+                    new
+                    {
+                        elementId = 9,
+                        name = "Save",
+                        automationId = "save",
+                        className = "Button",
+                        controlType = "Button",
+                        isPassword = false,
+                        bounds = new { left = 0, top = 0, width = 10, height = 10 }
+                    }
+                },
+                count = 1,
+                truncated = false
+            });
+            var dryRun = await handler.HandleAsync(JsonNode.Parse("""
+                {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"desktop_procedure_run","arguments":{"name":"inline","dryRun":true,"parameters":{"password":"secret"}}}}
+                """), CancellationToken.None);
+            Assert.False(dryRun!["result"]!["isError"]!.GetValue<bool>(), dryRun.ToJsonString());
+            var payload = GetToolPayloadFromResponse(dryRun);
+            Assert.True(payload["steps"]![0]!["ok"]!.GetValue<bool>());
+            Assert.True(payload["steps"]![1]!["ok"]!.GetValue<bool>());
+        }
+        finally
+        {
+            if (Directory.Exists(directory))
+            {
+                Directory.Delete(directory, true);
+            }
+        }
+    }
+
+    [Fact]
     public async Task procedure_dryRun解析窗口和元素()
     {
         var directory = Path.Combine(

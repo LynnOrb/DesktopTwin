@@ -17,7 +17,8 @@ internal sealed partial class McpProtocolHandler
     private async Task<JsonObject> ActAsync(
         JsonNode? id,
         JsonObject arguments,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ActRecordingContext? actRecording = null)
     {
         var pipeName = _pipeNameProvider();
         if (string.IsNullOrWhiteSpace(pipeName))
@@ -381,6 +382,12 @@ internal sealed partial class McpProtocolHandler
                     0,
                     isError: true,
                     errorText: inline.ErrorMessage));
+            }
+
+            if (inline.ResolvedElement is not null && actRecording is not null)
+            {
+                // 记录执行时真正命中的元素，供完成后的流程录制生成锚点。
+                actRecording.InlineElements[index] = (JsonObject)inline.ResolvedElement.DeepClone();
             }
 
             if (inline.Step is not null)
