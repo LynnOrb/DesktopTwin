@@ -154,6 +154,72 @@ public sealed class McpProtocolHandlerTests
     }
 
     [Fact]
+    public async Task browser_restart在profile指向文件时不关闭旧浏览器()
+    {
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "dt-browser-profile-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var statePath = Path.Combine(directory, "browsers.json");
+        var profileFile = Path.Combine(directory, "profile-file");
+        File.WriteAllText(profileFile, "not a directory");
+        File.WriteAllText(statePath, """
+            [
+              {
+                "browserId": "br-restart-profile",
+                "browser": "edge",
+                "executablePath": "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+                "profileDir": "C:\\profiles\\restart-profile",
+                "pid": 2147483000,
+                "port": 0,
+                "headless": true,
+                "state": "running",
+                "startedAt": "2026-01-01T00:00:00+00:00"
+              }
+            ]
+            """);
+        try
+        {
+            var bridge = new RecordingBridge();
+            var handler = new McpProtocolHandler(
+                bridge,
+                () => "DesktopTwin.AgentControl.test",
+                browserStatePath: statePath);
+            var arguments = new JsonObject
+            {
+                ["browserId"] = "br-restart-profile",
+                ["restart"] = true,
+                ["browser"] = "edge",
+                ["executablePath"] = Environment.ProcessPath!,
+                ["profileDir"] = profileFile
+            };
+            var request = new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = 1,
+                ["method"] = "tools/call",
+                ["params"] = new JsonObject
+                {
+                    ["name"] = "desktop_browser_launch",
+                    ["arguments"] = arguments
+                }
+            };
+
+            var response = await handler.HandleAsync(request, CancellationToken.None);
+
+            Assert.True(response!["result"]!["isError"]!.GetValue<bool>());
+            var payload = response["result"]!["structuredContent"]!;
+            Assert.Equal("invalid_arguments", payload["code"]!.GetValue<string>());
+            Assert.Contains("profileDir", payload["message"]!.GetValue<string>());
+            Assert.Empty(bridge.Operations);
+        }
+        finally
+        {
+            Directory.Delete(directory, true);
+        }
+    }
+
+    [Fact]
     public async Task 浏览器列表读取持久化状态并标记已退出实例()
     {
         var statePath = Path.Combine(
@@ -2447,6 +2513,44 @@ public sealed class McpProtocolHandlerTests
         Assert.Equal(
             "ambiguous_window_target",
             response["result"]!["structuredContent"]!["waitErrorCode"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task process_launch不接受不属于启动进程的唯一同名窗口()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_process_launch"] = JsonSerializer.SerializeToElement(new
+        {
+            processId = 555
+        });
+        bridge.Results["desktop_window_list"] = JsonSerializer.SerializeToElement(new
+        {
+            windows = new[]
+            {
+                new
+                {
+                    windowId = 77,
+                    processId = 999,
+                    title = "Notepad",
+                    className = "Notepad",
+                    visible = true,
+                    bounds = new { left = 0, top = 0, width = 400, height = 300 }
+                }
+            },
+            count = 1
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_process_launch","arguments":{"target":"C:\\Windows\\System32\\notepad.exe","waitForWindow":{"className":"Notepad"},"waitTimeoutMs":100}}}
+            """), CancellationToken.None);
+
+        Assert.True(response!["result"]!["isError"]!.GetValue<bool>());
+        var payload = response["result"]!["structuredContent"]!;
+        Assert.Equal(555, payload["processId"]!.GetValue<int>());
+        Assert.Equal("window_not_found", payload["waitErrorCode"]!.GetValue<string>());
+        Assert.True(payload["waitTimedOut"]!.GetValue<bool>());
+        Assert.Null(payload["window"]);
     }
 
     [Fact]

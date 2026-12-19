@@ -63,6 +63,7 @@ internal sealed class SessionAgentControlClient : IMcpAgentBridge
     private const int MaxRequestBytes = 8 * 1024 * 1024;
     private const int MaxResponseBytes = 64 * 1024 * 1024;
     private const int ChallengeBytes = 32;
+    private const string CancelPipeSuffix = ".cancel";
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(5);
 
     /// <inheritdoc />
@@ -92,6 +93,7 @@ internal sealed class SessionAgentControlClient : IMcpAgentBridge
 
         using var requestDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         requestDeadline.CancelAfter(deadlineMs);
+        var requestWriteStarted = false;
         try
         {
             using var pipe = new NamedPipeClientStream(
@@ -108,6 +110,7 @@ internal sealed class SessionAgentControlClient : IMcpAgentBridge
             var frame = new byte[4 + payload.Length];
             BinaryPrimitives.WriteInt32LittleEndian(frame, payload.Length);
             payload.CopyTo(frame.AsSpan(4));
+            requestWriteStarted = true;
             await pipe.WriteAsync(frame, requestDeadline.Token).ConfigureAwait(false);
             await pipe.FlushAsync(requestDeadline.Token).ConfigureAwait(false);
 
@@ -157,15 +160,29 @@ internal sealed class SessionAgentControlClient : IMcpAgentBridge
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            await TryCancelRemoteAsync(pipeName, requestId).ConfigureAwait(false);
+            if (!requestWriteStarted)
+            {
+                return McpAgentResult.Failure(
+                    "agent_timeout",
+                    "分身代理执行超时，请求尚未发送。");
+            }
+
+            var cancelSent = await TryCancelRemoteAsync(pipeName, requestId).ConfigureAwait(false);
             return McpAgentResult.Failure(
                 "agent_timeout",
-                "分身代理执行超时，已请求取消当前操作。");
+                cancelSent
+                    ? "分身代理执行超时，已发送取消通知。"
+                    : "分身代理执行超时，未能发送取消通知。");
         }
         catch (OperationCanceledException)
         {
-            // 宿主取消/超时时尽力通知代理停止当前操作；失败不影响原异常。
-            await TryCancelRemoteAsync(pipeName, requestId).ConfigureAwait(false);
+            // 宿主取消/超时时尽力通知代理停止当前操作；请求尚未开始写入时
+            // 代理端没有可取消的请求，也不额外等待取消连接。
+            if (requestWriteStarted)
+            {
+                await TryCancelRemoteAsync(pipeName, requestId).ConfigureAwait(false);
+            }
+
             throw;
         }
         catch (Exception exception) when (exception is IOException
@@ -216,14 +233,16 @@ internal sealed class SessionAgentControlClient : IMcpAgentBridge
         }
     }
 
-    private static async Task TryCancelRemoteAsync(string pipeName, string requestId)
+    private static async Task<bool> TryCancelRemoteAsync(string pipeName, string requestId)
     {
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            // 取消请求走独立监听管道，不受主控制管道的 16 个普通请求
+            // 连接/执行名额影响；认证仍使用原控制管道名作为 HMAC 密钥。
             using var pipe = new NamedPipeClientStream(
                 ".",
-                pipeName,
+                pipeName + CancelPipeSuffix,
                 PipeDirection.InOut,
                 PipeOptions.Asynchronous);
             await pipe.ConnectAsync(timeout.Token).ConfigureAwait(false);
@@ -241,10 +260,12 @@ internal sealed class SessionAgentControlClient : IMcpAgentBridge
             payload.CopyTo(frame.AsSpan(4));
             await pipe.WriteAsync(frame, timeout.Token).ConfigureAwait(false);
             await pipe.FlushAsync(timeout.Token).ConfigureAwait(false);
+            return true;
         }
         catch (Exception)
         {
             // 取消通知是 best-effort，不覆盖原始取消异常。
+            return false;
         }
     }
 

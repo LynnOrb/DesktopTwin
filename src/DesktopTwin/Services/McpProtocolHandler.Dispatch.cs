@@ -199,16 +199,14 @@ internal sealed partial class McpProtocolHandler
                     // 避免误认一个已存在的同名窗口。
                     match = matches.FirstOrDefault(item =>
                         ReadInteger(item["processId"]) == launchedProcessId);
-                    if (match is null)
+                    if (match is null && matches.Count > 1)
                     {
-                        if (matches.Count > 1)
-                        {
-                            return (null, stopwatch.ElapsedMilliseconds,
-                                "ambiguous_window_target", false);
-                        }
-
-                        match = matches[0];
+                        return (null, stopwatch.ElapsedMilliseconds,
+                            "ambiguous_window_target", false);
                     }
+
+                    // 只有一个同名窗口但不属于本次启动进程时也不能接受旧窗口；
+                    // 继续等待本次进程创建窗口，超时后按 window_not_found 返回。
                 }
                 else
                 {

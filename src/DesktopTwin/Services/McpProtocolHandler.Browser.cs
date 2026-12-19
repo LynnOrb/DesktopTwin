@@ -284,6 +284,13 @@ internal sealed partial class McpProtocolHandler
                 $"profile 已被另一个运行中的浏览器占用：{profileDir}"));
         }
 
+        if (!CanUseAsProfileDirectory(profileDir))
+        {
+            return Result(id, ToolError(
+                "invalid_arguments",
+                $"profileDir 或其父路径指向已有文件，必须是目录路径：{profileDir}"));
+        }
+
         if (restart && existing is not null)
         {
             // 所有可预校验项都已通过，才关闭现有实例；校验失败时保留原浏览器。
@@ -1232,6 +1239,36 @@ internal sealed partial class McpProtocolHandler
         }
 
         return string.Join(" ", arguments);
+    }
+
+    private static bool CanUseAsProfileDirectory(string profileDir)
+    {
+        // Directory.CreateDirectory 会在父路径中存在同名文件时失败；这个检查
+        // 必须在关闭旧浏览器前完成，避免破坏性操作后才发现 profile 不可用。
+        var current = profileDir;
+        while (!string.IsNullOrEmpty(current))
+        {
+            if (File.Exists(current))
+            {
+                return false;
+            }
+
+            if (Directory.Exists(current))
+            {
+                return true;
+            }
+
+            var parent = Path.GetDirectoryName(current);
+            if (string.IsNullOrEmpty(parent)
+                || string.Equals(parent, current, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            current = parent;
+        }
+
+        return true;
     }
 
     private bool IsProfileInUse(string profileDir, string exceptBrowserId)

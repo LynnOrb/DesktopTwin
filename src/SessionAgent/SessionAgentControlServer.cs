@@ -37,10 +37,12 @@ namespace DesktopTwinSessionAgent
         private const int MaxPendingUiaTasks = 2;
         private const int UiaCooldownMilliseconds = 15000;
         private const int MaxConcurrentConnections = 16;
-        // 普通请求占满 16 个执行名额后仍保留控制连接容量，确保取消通知能完成
-        // 认证并送达；这些槽位不能提升普通请求的并发上限。
-        private const int ReservedCancelConnections = 4;
-        private const int MaxConnectionHandlers = MaxConcurrentConnections + ReservedCancelConnections;
+        // 普通请求占满 16 个执行名额后允许额外连接快速返回 input_busy；取消请求
+        // 不走这条管道，避免被正在认证或读取请求帧的普通连接占住容量。
+        private const int MaxQueuedOrdinaryConnections = 4;
+        private const int MaxConnectionHandlers = MaxConcurrentConnections + MaxQueuedOrdinaryConnections;
+        private const int MaxConcurrentCancelConnections = 8;
+        private const string CancelPipeSuffix = ".cancel";
         private const int InputQueueCapacity = 16;
         private const int ControlHeartbeatIntervalMilliseconds = 2000;
         private const int ControlHeartbeatStallMilliseconds = 45000;
@@ -60,9 +62,12 @@ namespace DesktopTwinSessionAgent
             new BlockingCollection<InputWorkItem>(InputQueueCapacity);
         private int _connectionHandlers;
         private int _ordinaryHandlers;
+        private int _cancelConnectionHandlers;
         private long _inputTaskStartedTicks;
         private volatile bool _listenerReady;
+        private readonly string _cancelPipeName;
         private Thread _thread;
+        private Thread _cancelThread;
         private Thread _inputThread;
         private Thread _heartbeatThread;
 
@@ -113,6 +118,7 @@ namespace DesktopTwinSessionAgent
             }
 
             _pipeName = pipeName;
+            _cancelPipeName = pipeName + CancelPipeSuffix;
             _controlHeartbeatPath = controlHeartbeatPath ?? String.Empty;
             _hostSessionId = hostSessionId;
             _log = log;
@@ -152,6 +158,12 @@ namespace DesktopTwinSessionAgent
                 _heartbeatThread.Name = "DesktopTwin MCP control heartbeat";
                 _heartbeatThread.Start();
             }
+
+            _cancelThread = new Thread(RunCancelListener);
+            _cancelThread.IsBackground = true;
+            _cancelThread.Name = "DesktopTwin MCP cancel listener";
+            _cancelThread.SetApartmentState(ApartmentState.STA);
+            _cancelThread.Start();
 
             _thread = new Thread(Run);
             _thread.IsBackground = true;
@@ -226,6 +238,71 @@ namespace DesktopTwinSessionAgent
 
                     Log("控制管道连接失败: " + exception.Message);
                     Thread.Sleep(500);
+                }
+            }
+        }
+
+        private void RunCancelListener()
+        {
+            while (true)
+            {
+                NamedPipeServerStream pipe = null;
+                try
+                {
+                    if (Interlocked.CompareExchange(ref _cancelConnectionHandlers, 0, 0)
+                        >= MaxConcurrentCancelConnections)
+                    {
+                        Thread.Sleep(20);
+                        continue;
+                    }
+
+                    pipe = CreatePipe(_cancelPipeName, MaxConcurrentCancelConnections + 2);
+                    pipe.WaitForConnection();
+                    var accepted = pipe;
+                    pipe = null;
+                    Interlocked.Increment(ref _cancelConnectionHandlers);
+                    var handler = new Thread(delegate()
+                    {
+                        try
+                        {
+                            HandleConnection(accepted, cancelPipeOnly: true);
+                        }
+                        catch (Exception exception)
+                        {
+                            Log("取消控制管道连接失败: " + exception.Message);
+                        }
+                        finally
+                        {
+                            try
+                            {
+                                accepted.Dispose();
+                            }
+                            catch (Exception)
+                            {
+                            }
+
+                            Interlocked.Decrement(ref _cancelConnectionHandlers);
+                        }
+                    });
+                    handler.IsBackground = true;
+                    handler.Name = "DesktopTwin MCP cancel connection";
+                    handler.Start();
+                }
+                catch (Exception exception)
+                {
+                    if (pipe != null)
+                    {
+                        try
+                        {
+                            pipe.Dispose();
+                        }
+                        catch (Exception)
+                        {
+                        }
+                    }
+
+                    Log("取消控制管道监听失败: " + exception.Message);
+                    Thread.Sleep(250);
                 }
             }
         }
@@ -334,6 +411,11 @@ namespace DesktopTwinSessionAgent
 
         private NamedPipeServerStream CreatePipe()
         {
+            return CreatePipe(_pipeName, MaxConnectionHandlers);
+        }
+
+        private NamedPipeServerStream CreatePipe(string pipeName, int maxServerInstances)
+        {
             var security = new PipeSecurity();
             security.SetAccessRuleProtection(true, false);
             if (_requireElevatedClient)
@@ -367,9 +449,9 @@ namespace DesktopTwinSessionAgent
             }
 
             return new NamedPipeServerStream(
-                _pipeName,
+                pipeName,
                 PipeDirection.InOut,
-                MaxConcurrentConnections + 4,
+                maxServerInstances,
                 PipeTransmissionMode.Byte,
                 PipeOptions.Asynchronous,
                 0,
@@ -379,8 +461,8 @@ namespace DesktopTwinSessionAgent
 
         private bool TryAcquireOrdinaryConnection()
         {
-            // 取消请求不占用普通名额；普通请求始终最多 16 个同时执行，超出后
-            // 明确拒绝，不能占住留给取消通知的预留连接。
+            // 取消请求走独立管道；主控制管道仍限制普通请求最多 16 个同时执行，
+            // 超出后明确拒绝，避免无界堆积。
             var active = Interlocked.Increment(ref _ordinaryHandlers);
             if (active <= MaxConcurrentConnections)
             {
@@ -391,7 +473,7 @@ namespace DesktopTwinSessionAgent
             return false;
         }
 
-        private void HandleConnection(NamedPipeServerStream pipe)
+        private void HandleConnection(NamedPipeServerStream pipe, bool cancelPipeOnly = false)
         {
             if (SessionAgentTokenHelper.IdentityCompromised)
             {
@@ -443,6 +525,17 @@ namespace DesktopTwinSessionAgent
                     operation,
                     "desktop_cancel_request",
                     StringComparison.Ordinal);
+                if (cancelPipeOnly && !isCancellation)
+                {
+                    WriteError(
+                        pipe,
+                        serializer,
+                        id,
+                        "invalid_request",
+                        "取消控制管道只接受 desktop_cancel_request。");
+                    return;
+                }
+
                 if (!isCancellation)
                 {
                     if (!TryAcquireOrdinaryConnection())

@@ -267,9 +267,10 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 
 ### 代理并发与取消
 
-- 代理最多并发处理 16 个控制连接；只读查询（状态、窗口/进程列表、截图、UIA 等）不会因为另一个输入请求正在执行而排队。
+- 代理最多并发执行 16 个普通控制请求；只读查询（状态、窗口/进程列表、截图、UIA 等）不会因为另一个输入请求正在执行而排队。普通连接超过并发上限时返回 `input_busy`。
+- 取消请求走独立监听的 `<control-pipe>.cancel` 管道，不受普通请求满载或慢请求帧读取影响；该管道仍执行相同的会话/权限校验与 HMAC 握手，只接受 `desktop_cancel_request`。
 - 键鼠、剪贴板、窗口聚焦/关闭由单个 STA 输入 worker 串行执行；输入队列容量 16，满时返回 `input_busy`。
-- 每个代理请求带 `deadlineMs`；超时返回 `input_timeout` 或 `operation_timeout`，宿主取消时会尽力发送 `desktop_cancel_request`，代理停止后续输入并释放已按下的键/鼠标按钮。
+- 每个代理请求带 `deadlineMs`；超时返回 `input_timeout` 或 `operation_timeout`，宿主取消或超时会通过取消管道尽力发送 `desktop_cancel_request`（请求尚未开始写入时不发送），代理停止后续输入并释放已按下的键/鼠标按钮。
 - 代理每 2 秒刷新 `session-agent-control-heartbeat.txt`；如果控制线程或输入任务持续超过 45 秒没有进展，心跳停止刷新，宿主超过 60 秒判定控制通道卡死并重启代理（进程心跳正常也会重启）。
 
 | 场景 | 后台 click | 后台 type | 建议 |

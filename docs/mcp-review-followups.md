@@ -359,3 +359,21 @@ CodeRabbit 增量复核（review `6410125674`）新增 10 条内联评论（3 Ma
 - `McpToolCatalog.cs`：等待工具说明未区分只有进程条件支持 `absent=true`；合并后修工具描述。
 - `McpProtocolHandler.Dispatch.cs`：`waitTimedOut=true` 在首次查询歧义/查询失败时也会置位；影响诊断字段，合并后改为显式结束原因。
 - `McpProtocolHandler.Dispatch.cs`：`desktop_process_launch` 等待窗口超时的指标只计入 failure，未计入 timeout；仅影响诊断统计，合并后修。
+
+## 第十一轮复核（2026-12-19，fork PR #1 commit af60e11）
+
+`howeandrea536/DesktopTwin#1` 由 howeandrea536 评论触发 full review，CodeRabbit 完成于 2026-12-19 02:10 UTC，共新增 52 条内联评论（20 Major、32 Minor）。本轮修复 5 条新增/回归问题，其余 47 条按既有规则延后或属于安全类。
+
+### 已修复
+
+- 启动后的窗口等待只接受本次启动 PID 的窗口；唯一同名但不属于启动进程的旧窗口不再被当作启动结果，继续等待并最终返回 `window_not_found`；补充回归测试。
+- `desktop_browser_launch(restart=true)` 在关闭旧实例前验证 `profileDir` 目标及父路径不是已有文件，避免关闭旧浏览器后才因 `Directory.CreateDirectory` 失败；补充回归测试。
+- 取消请求改走独立监听的 `<pipe>.cancel` 管道，沿用原会话/权限校验与 HMAC 握手；普通控制管道仍限制 16 个并发普通请求，慢认证/请求帧不再占住取消容量。
+- 取消客户端仅在请求开始写入后才发送取消通知；请求尚未发送时不再额外等待无意义的取消连接。
+- 取消通知返回是否已发送，超时错误文案区分“已发送取消通知”和“未能发送取消通知”，不再把发送当代理已停止或未发送却宣称已请求取消。
+
+### 延后（旧已知项 / 安全类 / 较大改造）
+
+- 安全类：焦点与键盘目标投递竞态、UIA RuntimeId 复用到新控件、后台文本取消未贯穿 UIA 任务、浏览器 PID 身份校验、profile 所有权与删除授权、CDP 发现重定向/端点归属、流程密码脱敏等继续按安全类延后。
+- 既有较大改造：RDP 视口缩放与帧屏幕几何、UIA 投影父节点结构、`_replaying` 单实例标志、终端操作关闭准入竞态、浏览器恢复文件合并/裁剪/列表回写、流程保存冻结与背景点击录制目标等保持延后。
+- 新增 Minor：大小写别名覆盖流程、空 UIA 树 query 元数据、`mouse_button` 录制 `actionName`、空白 `operationId`、嵌套整数范围校验、点击后焦点元素无法描述时的证据确认、菜单与手动配置生效方式文档等，记录为合并后处理。
