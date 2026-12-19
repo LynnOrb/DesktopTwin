@@ -39,7 +39,7 @@ public sealed class McpEnablementTests
     }
 
     [Fact]
-    public void 同步返回false时按安全顺序回滚()
+    public void 同步返回false时保持MCP启用并记录告警()
     {
         var harness = new Harness
         {
@@ -49,25 +49,22 @@ public sealed class McpEnablementTests
 
         var result = harness.Coordinator.Enable(FailureTitle, SyncFailureMessage);
 
-        Assert.False(result);
-        Assert.True(harness.RolledBack);
+        Assert.True(result);
+        Assert.False(harness.RolledBack);
         Assert.Equal(
-            [
-                "persist:true", "ui:true", "start", "sync",
-                "stop", "ui:false", "persist:false", "status", "sync", "sync", "notify"
-            ],
+            ["persist:true", "ui:true", "start", "sync"],
             harness.Operations);
-        Assert.False(harness.PersistedValue);
-        Assert.False(harness.UiValue);
-        Assert.Equal(3, harness.SyncCount);
-        Assert.Equal(1, harness.NotifyCount);
-        Assert.Equal(FailureTitle, harness.NotifiedTitle);
-        Assert.Contains(SyncFailureMessage, harness.NotifiedMessage);
-        Assert.Contains("重新同步分身代理：分身代理同步返回失败", harness.NotifiedMessage);
+        Assert.True(harness.PersistedValue);
+        Assert.True(harness.UiValue);
+        Assert.Equal(1, harness.SyncCount);
+        Assert.Equal(0, harness.StopMcpCount);
+        Assert.Equal(0, harness.NotifyCount);
+        Assert.Contains(SyncFailureMessage, harness.RollbackSyncWarningMessage);
+        Assert.Contains("分身控制通道同步失败", harness.RollbackSyncWarningMessage);
     }
 
     [Fact]
-    public void 同步抛出异常时视为失败并回滚且异常不逃逸()
+    public void 同步抛出异常时保持MCP启用并记录告警()
     {
         var syncException = new InvalidOperationException("agent install failed");
         var harness = new Harness
@@ -78,21 +75,18 @@ public sealed class McpEnablementTests
 
         var result = harness.Coordinator.Enable(FailureTitle, SyncFailureMessage);
 
-        Assert.False(result);
-        Assert.True(harness.RolledBack);
+        Assert.True(result);
+        Assert.False(harness.RolledBack);
         Assert.Equal(
-            [
-                "persist:true", "ui:true", "start", "sync",
-                "stop", "ui:false", "persist:false", "status", "sync", "sync", "notify"
-            ],
+            ["persist:true", "ui:true", "start", "sync"],
             harness.Operations);
-        Assert.False(harness.PersistedValue);
-        Assert.False(harness.UiValue);
-        Assert.Equal(3, harness.SyncCount);
-        Assert.Equal(1, harness.NotifyCount);
-        Assert.Equal(FailureTitle, harness.NotifiedTitle);
-        Assert.Contains("agent install failed", harness.NotifiedMessage);
-        Assert.Same(syncException, harness.NotifiedException);
+        Assert.True(harness.PersistedValue);
+        Assert.True(harness.UiValue);
+        Assert.Equal(1, harness.SyncCount);
+        Assert.Equal(0, harness.StopMcpCount);
+        Assert.Equal(0, harness.NotifyCount);
+        Assert.Same(syncException, harness.RollbackSyncWarning);
+        Assert.Contains(SyncFailureMessage, harness.RollbackSyncWarningMessage);
     }
 
     [Fact]
@@ -100,18 +94,17 @@ public sealed class McpEnablementTests
     {
         var harness = new Harness
         {
-            StartMcpResult = true,
             SyncException = new InvalidOperationException("agent rollback failed")
         };
 
         var exception = Record.Exception(() =>
-            harness.Coordinator.Enable(FailureTitle, SyncFailureMessage));
+            harness.Coordinator.RollbackAfterFailure(FailureTitle, SyncFailureMessage, notifyUser: true));
 
         Assert.Null(exception);
         Assert.True(harness.RolledBack);
         Assert.False(harness.PersistedValue);
         Assert.False(harness.UiValue);
-        Assert.Equal(3, harness.SyncCount);
+        Assert.Equal(2, harness.SyncCount);
         Assert.NotNull(harness.RollbackSyncWarning);
         Assert.Equal(
             "MCP 回滚后同步分身代理失败；MCP 仍保持关闭。",
@@ -126,16 +119,15 @@ public sealed class McpEnablementTests
     {
         var harness = new Harness
         {
-            StartMcpResult = true,
-            SyncResults = new Queue<bool>([false, false, false])
+            SyncResults = new Queue<bool>([false, false])
         };
 
-        var result = harness.Coordinator.Enable(FailureTitle, SyncFailureMessage);
+        harness.Coordinator.RollbackAfterFailure(FailureTitle, SyncFailureMessage, notifyUser: true);
 
-        Assert.False(result);
+        Assert.True(harness.RolledBack);
         Assert.False(harness.PersistedValue);
         Assert.False(harness.UiValue);
-        Assert.Equal(3, harness.SyncCount);
+        Assert.Equal(2, harness.SyncCount);
         Assert.Equal(1, harness.NotifyCount);
         Assert.Contains("重新同步分身代理：分身代理同步返回失败", harness.NotifiedMessage);
         Assert.Equal(
@@ -149,22 +141,20 @@ public sealed class McpEnablementTests
         var stopException = new InvalidOperationException("stop unavailable");
         var harness = new Harness
         {
-            StartMcpResult = true,
-            SyncResults = new Queue<bool>([false, true]),
+            SyncResults = new Queue<bool>([true]),
             StopMcpException = stopException
         };
 
         var exception = Record.Exception(() =>
-            harness.Coordinator.Enable(FailureTitle, SyncFailureMessage));
+            harness.Coordinator.RollbackAfterFailure(FailureTitle, SyncFailureMessage, notifyUser: true));
 
         Assert.Null(exception);
         Assert.False(harness.PersistedValue);
         Assert.False(harness.UiValue);
         Assert.Equal(2, harness.StopMcpCount);
-        Assert.Equal(2, harness.SyncCount);
+        Assert.Equal(1, harness.SyncCount);
         Assert.Equal(
             [
-                "persist:true", "ui:true", "start", "sync",
                 "stop", "stop", "ui:false", "persist:false", "status", "sync", "notify"
             ],
             harness.Operations);
@@ -378,19 +368,18 @@ public sealed class McpEnablementTests
     {
         var harness = new Harness
         {
-            StartMcpResult = true,
-            SyncResults = new Queue<bool>([false, false, false]),
+            SyncResults = new Queue<bool>([false, false]),
             StopMcpException = new InvalidOperationException("stop unavailable"),
             NotifyException = new InvalidOperationException("notification unavailable"),
             ReportRollbackWarningException = new InvalidOperationException("diagnostics unavailable")
         };
 
         var exception = Record.Exception(() =>
-            harness.Coordinator.Enable(FailureTitle, SyncFailureMessage));
+            harness.Coordinator.RollbackAfterFailure(FailureTitle, SyncFailureMessage, notifyUser: true));
 
         Assert.Null(exception);
         Assert.Equal(2, harness.StopMcpCount);
-        Assert.Equal(3, harness.SyncCount);
+        Assert.Equal(2, harness.SyncCount);
         Assert.Equal(1, harness.NotifyCount);
         Assert.Contains(
             "停止 MCP（已重试两次）；端口可能仍在监听：stop unavailable",

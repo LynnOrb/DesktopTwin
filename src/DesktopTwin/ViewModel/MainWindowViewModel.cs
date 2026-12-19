@@ -206,6 +206,9 @@ public partial class MainWindowViewModel : ObservableObject
     private bool _mcpTextOnly;
 
     [ObservableProperty]
+    private bool _mcpDisableClipboardSync;
+
+    [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(CopyMcpClientConfigCommand))]
     private bool _isMcpListening;
 
@@ -249,6 +252,7 @@ public partial class MainWindowViewModel : ObservableObject
         _mcpEnabled = settings.Current.Mcp.Enabled;
         _allowRdpScreenshot = settings.Current.Mcp.AllowRdpScreenshot;
         _mcpTextOnly = settings.Current.Mcp.TextOnly;
+        _mcpDisableClipboardSync = settings.Current.Mcp.DisableClipboardSync;
         AllowMcpElevated = McpTokenStore.TryReadState().AllowElevated;
 
         // 管道名/端口仍保存在设置里；访问令牌改放管理员 ACL 保护的独立文件。
@@ -1201,6 +1205,38 @@ public partial class MainWindowViewModel : ObservableObject
     }
 
     /// <summary>
+    /// 切换“关闭剪贴板同步”。取消勾选时通过 RDP 重连立即恢复剪贴板同步。
+    /// </summary>
+    [RelayCommand]
+    private void ToggleMcpDisableClipboardSync()
+    {
+        var target = !McpDisableClipboardSync;
+        try
+        {
+            var reconnectStarted = _childSessionService.SetMcpDisableClipboardSync(target);
+            McpDisableClipboardSync = _settings.Current.Mcp.DisableClipboardSync;
+            ShowNotification(
+                reconnectStarted
+                    ? Locale.Get("Notify.SettingsApplying")
+                    : Locale.Get("Notify.SettingsSaved"),
+                reconnectStarted
+                    ? Locale.Get("Notify.ClipboardSync.Applying")
+                    : Locale.Get("Notify.ClipboardSync.NextConnect"),
+                InfoBarSeverity.Informational);
+        }
+        catch (Exception exception)
+        {
+            McpDisableClipboardSync = _settings.Current.Mcp.DisableClipboardSync;
+            OnPropertyChanged(nameof(McpDisableClipboardSync));
+            ShowNotification(
+                Locale.Get("Notify.SettingsSwitchFailed.Title"),
+                exception.GetBaseException().Message,
+                InfoBarSeverity.Error,
+                TimeSpan.FromSeconds(8));
+        }
+    }
+
+    /// <summary>
     /// 切换是否自动允许 MCP 提权操作；值保存在受保护的令牌文件中。
     /// </summary>
     [RelayCommand]
@@ -1463,10 +1499,8 @@ public partial class MainWindowViewModel : ObservableObject
         var agentReady = ApplyUuHotkey(notifySuccess: false, syncSessionAgent: false);
         if (mcpApplied && McpEnabled && !agentReady)
         {
-            RollbackMcpEnablement(
-                Locale.Get("Notify.McpFailed.Title"),
-                "MCP 已启动，但分身控制通道安装失败。",
-                notifyUser: true);
+            // 分身端同步/热键属于尽力而为，失败只记录，不关闭已启动的 MCP 服务。
+            AppLog.Warn("MCP 已启动，但分身端初始化未完成；继续监听。");
         }
 
         // 应用启动时如果分身会话已经存在，启动预检不会再次执行；此时必须补一次
@@ -2357,7 +2391,9 @@ public partial class MainWindowViewModel : ObservableObject
     {
         // MCP 承诺剪贴板只留在分身内。已连接的会话如果建立时没有关闭
         // RDP 剪贴板重定向，直接结束会话内的 rdpclip 即可生效，不需要重连。
-        if (_childSessionService.ConnectedState == 1
+        // 用户取消勾选“关闭剪贴板同步”后，这里不再尝试隔离。
+        if (_settings.Current.Mcp.ShouldIsolateClipboard
+            && _childSessionService.ConnectedState == 1
             && !_childSessionService.IsClipboardIsolationActive)
         {
             if (!_childSessionService.TryStopRdpClipForClipboardIsolation(out var clipboardError))

@@ -379,6 +379,12 @@
                                                  IsChecked="{Binding McpTextOnly, Mode=OneWay}"
                                                  Visibility="{Binding McpEnabled, Converter={StaticResource BooleanToVisibilityConverter}}"
                                                  ToolTip="{loc:Loc Menu.Mcp.TextOnly.ToolTip}" />
+                                    <ui:MenuItem Command="{Binding ToggleMcpDisableClipboardSyncCommand}"
+                                                 Header="{loc:Loc Menu.Mcp.DisableClipboardSync}"
+                                                 IsCheckable="True"
+                                                 IsChecked="{Binding McpDisableClipboardSync, Mode=OneWay}"
+                                                 Visibility="{Binding McpEnabled, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                                 ToolTip="{loc:Loc Menu.Mcp.DisableClipboardSync.ToolTip}" />
                                 </ui:MenuItem>
                                 <Separator />
                                 <ui:MenuItem Header="{loc:Loc Menu.Diagnostics}">

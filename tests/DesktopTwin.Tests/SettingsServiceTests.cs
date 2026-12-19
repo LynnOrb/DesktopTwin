@@ -47,6 +47,7 @@ public sealed class SettingsServiceTests : IDisposable
         Assert.False(settings.Mcp.Enabled);
         Assert.True(settings.Mcp.AllowRdpScreenshot);
         Assert.False(settings.Mcp.TextOnly);
+        Assert.True(settings.Mcp.DisableClipboardSync);
         Assert.Equal(McpSettings.DefaultPort, settings.Mcp.Port);
         Assert.Empty(settings.Mcp.AccessToken);
         Assert.Empty(settings.Mcp.PipeName);
@@ -98,6 +99,26 @@ public sealed class SettingsServiceTests : IDisposable
 
         Assert.True(service.Current.Mcp.AllowRdpScreenshot);
         Assert.False(service.Current.Mcp.TextOnly);
+        Assert.True(service.Current.Mcp.DisableClipboardSync);
+    }
+
+    [Theory]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, false)]
+    public void 仅启用MCP且关闭剪贴板同步时要求隔离剪贴板(
+        bool enabled,
+        bool disableClipboardSync,
+        bool expected)
+    {
+        var settings = new McpSettings
+        {
+            Enabled = enabled,
+            DisableClipboardSync = disableClipboardSync
+        };
+
+        Assert.Equal(expected, settings.ShouldIsolateClipboard);
     }
 
     [Fact]
@@ -218,6 +239,7 @@ public sealed class SettingsServiceTests : IDisposable
             writer.Current.Mcp.Port = 41000;
             writer.Current.Mcp.AccessToken = "mcp-token";
             writer.Current.Mcp.PipeName = "pipe-name";
+            writer.Current.Mcp.DisableClipboardSync = false;
             writer.Current.Session.StartupAppsEnabled = false;
             writer.Current.Session.Topmost = true;
             writer.Flush();
@@ -238,6 +260,7 @@ public sealed class SettingsServiceTests : IDisposable
         // 访问令牌不再写入 settings.json，而是存到管理员 ACL 保护的独立文件。
         Assert.Equal(string.Empty, reader.Current.Mcp.AccessToken);
         Assert.Equal("pipe-name", reader.Current.Mcp.PipeName);
+        Assert.False(reader.Current.Mcp.DisableClipboardSync);
 
         // 全屏顶栏的固定状态要能记住，否则每次进全屏都要重新点一次图钉。
         Assert.True(reader.Current.Window.FullscreenBarPinned);

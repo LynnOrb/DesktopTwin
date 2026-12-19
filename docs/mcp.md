@@ -10,7 +10,7 @@ DesktopTwin 把「分身桌面」包装成本机 MCP 服务：支持 Streamable 
 2. 打开 **设置 → MCP 桌面控制**，勾选 **启用 MCP 桌面控制**。
 3. 状态显示「MCP 已就绪」后，点击 **复制 MCP 客户端配置**，粘贴到受信任的 MCP 客户端并重启/刷新。
 
-MCP 默认关闭。端口默认 `39721`，被占用时自动改用系统分配端口；复制出的配置始终是实际地址，下次启动优先复用已保存端口。只开 MCP、不开「UU 视角切换」也会自动安装并启动 `SessionAgent`；分身未连接或代理未就绪时，工具返回 `agent_unavailable`。
+MCP 默认关闭。端口默认 `39721`，被占用时自动改用系统分配端口；复制出的配置始终是实际地址，下次启动优先复用已保存端口。只开 MCP、不开「UU 视角切换」也会自动安装并启动 `SessionAgent`；代理安装/同步失败只记录告警，不会关闭 MCP 监听，分身未连接或代理未就绪时工具返回 `agent_unavailable`。
 
 ## 客户端配置
 
@@ -60,7 +60,15 @@ curl.exe -s http://127.0.0.1:39721/mcp/<随机令牌> ^
 - 关闭时，显式 `transport=rdp` 返回 `rdp_screenshot_disabled`，不调用主进程捕获；`transport=auto` 只返回代理截图，不再回退 RDP；
 - `desktop_status` / `desktop_doctor` 返回 `allowRdpScreenshot` 便于确认当前策略。
 
-该路径可捕获子会话内可能被阻止截图的画面；关闭后仍可使用 `transport=agent` 的分身代理截图。两个开关只在已启用 MCP 桌面控制时显示。
+该路径可捕获子会话内可能被阻止截图的画面；关闭后仍可使用 `transport=agent` 的分身代理截图。三个开关只在已启用 MCP 桌面控制时显示。
+
+## 关闭剪贴板同步
+
+**设置 → MCP 桌面控制** 菜单底部的 **关闭剪贴板同步**（`mcp.disableClipboardSync`）默认启用，也只在已启用 MCP 时显示：
+
+- 启用时，MCP 建立或重连 RDP 会尝试写入 `RedirectClipboard=false` 并读回确认；读回失败只记录日志并继续连接，登录后仍尽力结束子会话内的 `rdpclip`；
+- 取消勾选后，开启 MCP 不再尝试隔离剪贴板。切换会立即尝试重连 RDP，恢复默认剪贴板重定向（`RedirectClipboard=true`）；
+- 隔离与功能开关均为尽力而为：失败不回退设置，不阻断连接或 MCP 启动；当前没有分身会话或重连未启动时，设置将在下次连接生效。
 
 ## 工具
 
@@ -234,7 +242,7 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
-| `desktop_keyboard_type` | 向焦点窗口或 UIA 元素输入文本 | `text`；可选 `mode`、`elementId`、`delivery`、`windowId`、`activate` |
+| `desktop_keyboard_type` | 向焦点窗口或 UIA 元素输入文本 | `text`；可选 `mode`、`intervalMs`、`elementId`、`delivery`、`windowId`、`activate` |
 | `desktop_keyboard_key` | 按下、松开或按住一个键 | `key`；可选 `action`、`repeat`、`holdMs`、`windowId`、`activate` |
 | `desktop_keyboard_hotkey` | 发送组合键 | `keys`；可选 `holdMs`、`windowId`、`activate` |
 
@@ -250,6 +258,8 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 | `unicode` | 逐字符 Unicode SendInput |
 
 带 `windowId` 时先恢复并默认激活窗口；`mode=uia` 直接写元素，不需要前台焦点。act 的 `type` 可直接给 `elementId`；顶层 `windowId` + `focusFirst=true` 只激活窗口，不会把最大化窗口退回普通尺寸。
+
+`keyboard_type` 可选 `intervalMs`（0–5000，默认 0）：仅在前景 Unicode SendInput 路径（`mode=unicode`，或 `auto` 回退到 Unicode）逐字符发送时，在字符之间等待指定毫秒数；不增加随机抖动，最后一个字符后不等待。`uia`、`clipboard`、`delivery=background` 忽略该参数。所有字符间隔的总时长上限为 20 秒。`desktop_act` 的 `type` 步骤同样支持 `intervalMs`。
 
 ### 后台输入
 
@@ -432,7 +442,8 @@ RDP 子会话中的 SessionAgent（默认管理员）
 - **键鼠隔离**：注入只发生在子会话 `SessionAgent`，不调用主会话输入 API；MCP 启动时尝试进入观看模式。控制模式下 RDP ActiveX 可能把远程指针联动到本机光标，需要完全隔离时保持观看模式。
 - **窗口/进程隔离**：列表、启动、聚焦、关闭和结束以子会话为上下文；进程额外按 `SessionId` 校验。
 - **RDP 画面**：`agent` 在子会话截图；`rdp` 捕获 RDP 控件窗口并裁剪，不含宿主桌面其他窗口；`viewport` 不改变窗口状态，`native` 可能临时调整尺寸并恢复可见性。
-- **剪贴板**：目标为子会话剪贴板。启用 MCP 时尽力关闭 RDP 剪贴板重定向并回读确认；失败只记日志，主/子剪贴板同步可能保留。需要严格隔离时，启用 MCP 后重新连接一次。
+- **剪贴板**：目标为子会话剪贴板。默认启用「关闭剪贴板同步」：启用 MCP 时尽力关闭 RDP 剪贴板重定向并尝试读回确认，已连接时补结束子会话内的 `rdpclip`；读回或结束失败只记日志，不阻断连接/重连，主/子剪贴板同步可能保留。取消勾选后开启 MCP 不再尝试隔离，切换时通过 RDP 重连尽力恢复主/子剪贴板同步。
+- **尽力而为**：隔离与功能设置开关（剪贴板、外壳、启动项、观看模式、RDP 设置重连、MCP 启动时的代理同步等）失败时只记录日志，不回退已保存设置，也不阻断分身启动、重连或 MCP 监听。
 - **可操作范围**：锁屏、安全桌面、UAC 安全提示和受保护窗口可能拒绝输入或截图，这是 Windows 机制。
 
 ## 排查

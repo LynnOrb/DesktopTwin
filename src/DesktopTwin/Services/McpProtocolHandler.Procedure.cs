@@ -1229,6 +1229,7 @@ internal sealed partial class McpProtocolHandler
                     var typeText = ReadNullableString(actStep["text"]) ?? string.Empty;
                     copied["text"] = RedactText(typeText, procedure.Options, elementAnchor);
                     CopyIfPresent(actStep, copied, "mode");
+                    CopyIfPresent(actStep, copied, "intervalMs");
                     break;
                 case "key":
                     CopyIfPresent(actStep, copied, "key");

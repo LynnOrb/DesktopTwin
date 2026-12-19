@@ -223,8 +223,8 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     }
 
     /// <summary>
-    /// 设置剪贴板隔离的取值来源。启用 MCP 时需要把 RDP 剪贴板重定向隔离在子会话内；
-    /// 未启用时必须保持 RDP 默认行为，避免升级后用户莫名失去剪贴板同步。
+    /// 设置剪贴板隔离的取值来源。MCP 启用且勾选“关闭剪贴板同步”时需要把
+    /// RDP 剪贴板重定向隔离在子会话内；否则保持 RDP 默认行为，避免用户莫名失去剪贴板同步。
     /// </summary>
     internal void SetClipboardIsolationProvider(Func<bool>? provider)
     {
@@ -352,24 +352,36 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
 
         var securedSettings = GetComProperty(client, "SecuredSettings2")
             ?? throw new COMException(Locale.Get("Rdp.Error.SecuredSettings"));
-        if (!_shellGateSelectionConfigured)
-        {
-            throw new COMException("尚未选择分身外壳模式，拒绝连接。");
-        }
 
         // 整个连接只认调用开始时的模式。后面的 COM 调用可能处理消息并发生重入，
         // 若逐步读取字段，连接参数、读回校验和 Connect 前的预检可能属于两种模式。
-        var useAlternateShell = _useAlternateShell;
+        // 外壳与隔离配置都是尽力而为：缺失或不一致时记录日志并按默认 Explorer 继续连接。
+        var useAlternateShell = _shellGateSelectionConfigured && _useAlternateShell;
+        if (!_shellGateSelectionConfigured)
+        {
+            AppLog.Warn("尚未选择分身外壳模式，按默认 Explorer 继续连接。");
+        }
+
         var clipboardIsolationRequired = _clipboardIsolationProvider?.Invoke() == true;
-        ClipboardIsolationApplied = clipboardIsolationRequired;
-        var shellGateProgram = useAlternateShell
-            ? _shellGateProgramPath
-              ?? throw new COMException("尚未配置并验证外壳门卫，拒绝连接分身。")
-            : string.Empty;
-        var shellGateDirectory = useAlternateShell
-            ? _shellGateWorkingDirectory
-              ?? throw new COMException("尚未配置外壳门卫工作目录，拒绝连接分身。")
-            : string.Empty;
+        ClipboardIsolationApplied = false;
+        var shellGateProgram = string.Empty;
+        var shellGateDirectory = string.Empty;
+        if (useAlternateShell)
+        {
+            var gateProgram = _shellGateProgramPath;
+            var gateDirectory = _shellGateWorkingDirectory;
+            if (!string.IsNullOrWhiteSpace(gateProgram)
+                && !string.IsNullOrWhiteSpace(gateDirectory))
+            {
+                shellGateProgram = gateProgram;
+                shellGateDirectory = gateDirectory;
+            }
+            else
+            {
+                AppLog.Warn("外壳门卫配置不完整，按默认 Explorer 继续连接。");
+                useAlternateShell = false;
+            }
+        }
         // 观看模式必须把键盘钩子留在远程会话内。SendSystemShortcutsToRemote
         // 只影响控制模式；用户以前存下的 true 不能在观看/MCP 模式下恢复本机钩子。
         var hookMode = GetSafeKeyboardHookMode(
@@ -402,80 +414,97 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         }
         RunComStep(Locale.Get("Rdp.Step.AudioRedirection"), () =>
         {
-            var expectedAudioMode = _audioMuted ? DisableRemoteAudio : RedirectAudioToClient;
-            SetComProperty(securedSettings, "AudioRedirectionMode", expectedAudioMode);
-            var securedActual = GetComProperty(securedSettings, "AudioRedirectionMode");
-
-            // 不同版本的 ActiveX 可能只认 AdvancedSettings 上的一份副本；
-            // 两份都写，并记录读回值，便于确认重连后音频模式是否真的生效。
-            object? advancedActual = null;
             try
             {
-                var advancedSettings = GetComProperty(client, "AdvancedSettings6")
-                    ?? GetComProperty(client, "AdvancedSettings5")
-                    ?? GetComProperty(client, "AdvancedSettings");
-                if (advancedSettings is not null)
+                var expectedAudioMode = _audioMuted ? DisableRemoteAudio : RedirectAudioToClient;
+                SetComProperty(securedSettings, "AudioRedirectionMode", expectedAudioMode);
+                var securedActual = GetComProperty(securedSettings, "AudioRedirectionMode");
+
+                // 不同版本的 ActiveX 可能只认 AdvancedSettings 上的一份副本；
+                // 两份都写，并记录读回值，便于确认重连后音频模式是否真的生效。
+                object? advancedActual = null;
+                try
                 {
-                    SetComProperty(advancedSettings, "AudioRedirectionMode", expectedAudioMode);
-                    advancedActual = GetComProperty(advancedSettings, "AudioRedirectionMode");
+                    var advancedSettings = GetComProperty(client, "AdvancedSettings6")
+                        ?? GetComProperty(client, "AdvancedSettings5")
+                        ?? GetComProperty(client, "AdvancedSettings");
+                    if (advancedSettings is not null)
+                    {
+                        SetComProperty(advancedSettings, "AudioRedirectionMode", expectedAudioMode);
+                        advancedActual = GetComProperty(advancedSettings, "AudioRedirectionMode");
+                    }
                 }
+                catch (Exception error) when (error is COMException
+                                                  or MissingMemberException
+                                                  or TargetInvocationException
+                                                  {
+                                                      InnerException: COMException or MissingMemberException
+                                                  }
+                                                  or InvalidCastException)
+                {
+                    AppLog.Warn("写入 AdvancedSettings.AudioRedirectionMode 失败。", error);
+                }
+
+                AppLog.Info(
+                    $"音频重定向模式：期望 {expectedAudioMode}，"
+                    + $"SecuredSettings2 读回 {securedActual ?? "(空)"}，"
+                    + $"AdvancedSettings 读回 {advancedActual ?? "(空)"}。");
+
+                // 以读回值判断本次连接究竟有没有音频流。
+                // 两份都可用但互相冲突时才是未知；只有一份可用时采用这一份，
+                // 否则会把大量“只暴露一份属性”的系统误判为未知并每次重连。
+                // 每次连接（包括重连）都会重新计算，避免沿用上一条连接的状态。
+                var securedDisabled = TryReadAudioRedirectionDisabled(securedActual);
+                var advancedDisabled = TryReadAudioRedirectionDisabled(advancedActual);
+                var disabled = ResolveAudioRedirectionDisabled(
+                    securedDisabled,
+                    advancedDisabled);
+
+                AudioRedirectionDisabledForCurrentConnection = disabled;
+                AppLog.Info(
+                    $"本次连接音频重定向：{disabled switch { true => "关闭（静音）", false => "开启", null => "未知（两份读回不一致）" }}。");
             }
-            catch (Exception error) when (error is COMException
-                                              or MissingMemberException
-                                              or TargetInvocationException
-                                              {
-                                                  InnerException: COMException or MissingMemberException
-                                              }
-                                              or InvalidCastException)
+            catch (Exception error) when (error is not OutOfMemoryException
+                                              and not StackOverflowException)
             {
-                AppLog.Warn("写入 AdvancedSettings.AudioRedirectionMode 失败。", error);
+                AudioRedirectionDisabledForCurrentConnection = null;
+                AppLog.Warn("音频重定向设置或读回失败，继续连接。", error);
             }
-
-            AppLog.Info(
-                $"音频重定向模式：期望 {expectedAudioMode}，"
-                + $"SecuredSettings2 读回 {securedActual ?? "(空)"}，"
-                + $"AdvancedSettings 读回 {advancedActual ?? "(空)"}。");
-
-            // 以读回值判断本次连接究竟有没有音频流。
-            // 两份都可用但互相冲突时才是未知；只有一份可用时采用这一份，
-            // 否则会把大量“只暴露一份属性”的系统误判为未知并每次重连。
-            // 每次连接（包括重连）都会重新计算，避免沿用上一条连接的状态。
-            var securedDisabled = TryReadAudioRedirectionDisabled(securedActual);
-            var advancedDisabled = TryReadAudioRedirectionDisabled(advancedActual);
-            var disabled = ResolveAudioRedirectionDisabled(
-                securedDisabled,
-                advancedDisabled);
-
-            AudioRedirectionDisabledForCurrentConnection = disabled;
-            AppLog.Info(
-                $"本次连接音频重定向：{disabled switch { true => "关闭（静音）", false => "开启", null => "未知（两份读回不一致）" }}。");
         });
         RunComStep(Locale.Get("Rdp.Step.ShellGate"), () =>
         {
-            // 正常路径在连接前已清空 StartProgram/WorkDir，让标准 Explorer 成为
-            // 可见桌面外壳。仅旧替代 Shell 兼容模式才写入隐藏门卫；该模式不启动
-            // Explorer，因此会跳过 Run、RunOnce、Startup 文件夹及 shell 启动项。
-            // 两种模式都必须在写入后读回，且空值不得被控件上次连接的残留值覆盖。
-            SetComProperty(securedSettings, "StartProgram", shellGateProgram);
-            SetComProperty(securedSettings, "WorkDir", shellGateDirectory);
-            var actualProgram = GetComProperty(securedSettings, "StartProgram");
-            var actualDirectory = GetComProperty(securedSettings, "WorkDir");
-            var pathsMatch = useAlternateShell
-                ? MatchesConfiguredPath(
-                      actualProgram,
-                      shellGateProgram,
-                      isDirectory: false)
-                  && MatchesConfiguredPath(
-                      actualDirectory,
-                      shellGateDirectory,
-                      isDirectory: true)
-                : IsUnsetConfiguredPath(actualProgram)
-                  && IsUnsetConfiguredPath(actualDirectory);
-            if (!pathsMatch)
+            try
             {
-                throw new COMException(
-                    $"外壳配置读回不一致：StartProgram={actualProgram ?? "(空)"}，"
-                    + $"WorkDir={actualDirectory ?? "(空)"}。");
+                // 正常路径在连接前已清空 StartProgram/WorkDir，让标准 Explorer 成为
+                // 可见桌面外壳。仅旧替代 Shell 兼容模式才写入隐藏门卫；该模式不启动
+                // Explorer，因此会跳过 Run、RunOnce、Startup 文件夹及 shell 启动项。
+                // 两种模式都尝试写入并读回记录；读回不一致只警告，不阻止连接。
+                SetComProperty(securedSettings, "StartProgram", shellGateProgram);
+                SetComProperty(securedSettings, "WorkDir", shellGateDirectory);
+                var actualProgram = GetComProperty(securedSettings, "StartProgram");
+                var actualDirectory = GetComProperty(securedSettings, "WorkDir");
+                var pathsMatch = useAlternateShell
+                    ? MatchesConfiguredPath(
+                          actualProgram,
+                          shellGateProgram,
+                          isDirectory: false)
+                      && MatchesConfiguredPath(
+                          actualDirectory,
+                          shellGateDirectory,
+                          isDirectory: true)
+                    : IsUnsetConfiguredPath(actualProgram)
+                      && IsUnsetConfiguredPath(actualDirectory);
+                if (!pathsMatch)
+                {
+                    AppLog.Warn(
+                        $"外壳配置读回不一致：StartProgram={actualProgram ?? "(空)"}，"
+                        + $"WorkDir={actualDirectory ?? "(空)"}；继续连接。");
+                }
+            }
+            catch (Exception error) when (error is not OutOfMemoryException
+                                              and not StackOverflowException)
+            {
+                AppLog.Warn("外壳配置写入或读回失败，继续连接。", error);
             }
         });
 
@@ -490,22 +519,37 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
             SetComProperty(advancedSettings, "EnableCredSspSupport", true));
         RunComStep(Locale.Get("Rdp.Step.ClipboardRedirect"), () =>
         {
-            if (!clipboardIsolationRequired)
+            try
             {
-                // 未启用 MCP：恢复 RDP 默认的剪贴板重定向。同一控件可能在
-                // 之前启用 MCP 时被写成 false，不能让它一直保留。
-                SetComProperty(advancedSettings, "RedirectClipboard", true);
-                return;
-            }
+                if (!clipboardIsolationRequired)
+                {
+                    // 不要求剪贴板隔离：恢复 RDP 默认的剪贴板重定向。同一控件可能在
+                    // 之前隔离时被写成 false，不能让它一直保留。
+                    SetComProperty(advancedSettings, "RedirectClipboard", true);
+                    ClipboardIsolationApplied = false;
+                    return;
+                }
 
-            // MCP 开启时，分身里的剪贴板读写不能经 RDP 通道桥接主桌面，
-            // 否则违背“只操作分身”的隔离承诺。
-            SetComProperty(advancedSettings, "RedirectClipboard", false);
-            var actual = GetComProperty(advancedSettings, "RedirectClipboard");
-            if (!IsConfirmedFalse(actual))
+                // MCP 要求关闭剪贴板同步时尽力隔离：关闭重定向并尝试读回确认。
+                // 读回失败只记录日志并继续连接，登录后还会尝试结束 rdpclip 兜底。
+                SetComProperty(advancedSettings, "RedirectClipboard", false);
+                var actual = GetComProperty(advancedSettings, "RedirectClipboard");
+                if (IsConfirmedFalse(actual))
+                {
+                    ClipboardIsolationApplied = true;
+                    return;
+                }
+
+                ClipboardIsolationApplied = false;
+                AppLog.Warn(
+                    $"RDP 剪贴板重定向读回 {actual ?? "(空)"}，"
+                    + "未能确认剪贴板隔离，继续连接。");
+            }
+            catch (Exception error) when (error is not OutOfMemoryException
+                                              and not StackOverflowException)
             {
-                throw new COMException(
-                    $"RDP 剪贴板重定向读回 {actual ?? "(空)"}，拒绝建立隔离。");
+                ClipboardIsolationApplied = false;
+                AppLog.Warn("RDP 剪贴板重定向设置或读回失败，继续连接。", error);
             }
         });
         RunComStep(Locale.Get("Rdp.Step.RemoteWindowsKey"), () =>
@@ -535,41 +579,51 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
             extendedSettings.set_Property("ConnectToChildSession", ref connectToChildSession);
         });
 
-        // 写入后、原生 Connect 前再读回一次。若控件在配置过程中改写了隔离属性，
-        // 这里必须终止连接；测试也以该入口证明失败时 Connect 不会被调用。
-        Action connect = () => RunIsolationPreflightBeforeConnect(
-            hookMode,
-            () => GetComProperty(securedSettings, "KeyboardHookMode"),
-            clipboardIsolationRequired,
-            () => GetComProperty(advancedSettings, "RedirectClipboard"),
-            () =>
+        // 写入后、原生 Connect 前再读回一次。隔离属于尽力而为：读回未确认时
+        // 只记录日志并继续连接；登录后由 rdpclip 兜底。
+        Action connect = () =>
+        {
+            var isolationPreflightConfirmed = RunIsolationPreflightBeforeConnect(
+                hookMode,
+                () => GetComProperty(securedSettings, "KeyboardHookMode"),
+                clipboardIsolationRequired,
+                () => GetComProperty(advancedSettings, "RedirectClipboard"),
+                () =>
+                {
+                    // 上一次尝试的失败标记必须先清掉：ApplyCredentials 失败时会主动
+                    // 报告连接失败，如果这里还留着上次的 true，报告会被当成重复丢弃，
+                    // 既不会重建控件，也不会重试，只能干等到超时。
+                    _connectionFailureReported = false;
+                    _lastConnectionDiagnostic = null;
+                    _disconnectRequested = false;
+
+                    if (!ApplyCredentials(client))
+                    {
+                        _connectionAttemptInProgress = false;
+                        return;
+                    }
+
+                    _connectionAttemptInProgress = true;
+                    try
+                    {
+                        RunComStep(
+                            Locale.Get("Rdp.Step.Connect"),
+                            () => InvokeComMethod(client, "Connect"));
+                    }
+                    catch
+                    {
+                        _connectionAttemptInProgress = false;
+                        throw;
+                    }
+                });
+
+            // 连接前读回未确认时，登录后交给 rdpclip 兜底；这里只更新隔离标记，
+            // 绝不因为隔离未确认而拒绝连接。
+            if (clipboardIsolationRequired && !isolationPreflightConfirmed)
             {
-                // 上一次尝试的失败标记必须先清掉：ApplyCredentials 失败时会主动
-                // 报告连接失败，如果这里还留着上次的 true，报告会被当成重复丢弃，
-                // 既不会重建控件，也不会重试，只能干等到超时。
-                _connectionFailureReported = false;
-                _lastConnectionDiagnostic = null;
-                _disconnectRequested = false;
-
-                if (!ApplyCredentials(client))
-                {
-                    _connectionAttemptInProgress = false;
-                    return;
-                }
-
-                _connectionAttemptInProgress = true;
-                try
-                {
-                    RunComStep(
-                        Locale.Get("Rdp.Step.Connect"),
-                        () => InvokeComMethod(client, "Connect"));
-                }
-                catch
-                {
-                    _connectionAttemptInProgress = false;
-                    throw;
-                }
-            });
+                ClipboardIsolationApplied = false;
+            }
+        };
         if (useAlternateShell)
         {
             RunShellGatePreflightBeforeConnect(
@@ -892,8 +946,8 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     }
 
     /// <summary>
-    /// 在调用 RDP 原生 Connect 前重新确认替代 shell 的程序与工作目录。
-    /// 任一读回缺失、带命令行参数、相对路径或不匹配都失败关闭。
+    /// 在调用 RDP 原生 Connect 前复核替代 shell 的程序与工作目录。
+    /// 复核属于尽力而为：路径无效、读回不匹配或读取异常都只记录日志，仍继续连接。
     /// </summary>
     internal static void RunShellGatePreflightBeforeConnect(
         string expectedProgramPath,
@@ -914,43 +968,56 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
                 isDirectory: true,
                 out var expectedDirectory))
         {
-            throw new COMException("外壳门卫的期望路径无效，拒绝连接。");
+            AppLog.Warn("外壳门卫的期望路径无效，继续连接。");
+            connect();
+            return;
         }
 
-        var actualProgram = readStartProgram();
-        if (!TryNormalizeConfiguredPath(
-                actualProgram as string,
-                isDirectory: false,
-                out var normalizedProgram)
-            || !string.Equals(
-                normalizedProgram,
-                expectedProgram,
-                StringComparison.OrdinalIgnoreCase))
+        try
         {
-            throw new COMException(
-                $"连接前 StartProgram 读回 {actualProgram ?? "(空)"}，期望 {expectedProgram}。");
+            var actualProgram = readStartProgram();
+            if (!TryNormalizeConfiguredPath(
+                    actualProgram as string,
+                    isDirectory: false,
+                    out var normalizedProgram)
+                || !string.Equals(
+                    normalizedProgram,
+                    expectedProgram,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                AppLog.Warn(
+                    $"连接前 StartProgram 读回 {actualProgram ?? "(空)"}，"
+                    + $"期望 {expectedProgram}；继续连接。");
+            }
+            else
+            {
+                var actualDirectory = readWorkingDirectory();
+                if (!TryNormalizeConfiguredPath(
+                        actualDirectory as string,
+                        isDirectory: true,
+                        out var normalizedDirectory)
+                    || !string.Equals(
+                        normalizedDirectory,
+                        expectedDirectory,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    AppLog.Warn(
+                        $"连接前 WorkDir 读回 {actualDirectory ?? "(空)"}，"
+                        + $"期望 {expectedDirectory}；继续连接。");
+                }
+            }
         }
-
-        var actualDirectory = readWorkingDirectory();
-        if (!TryNormalizeConfiguredPath(
-                actualDirectory as string,
-                isDirectory: true,
-                out var normalizedDirectory)
-            || !string.Equals(
-                normalizedDirectory,
-                expectedDirectory,
-                StringComparison.OrdinalIgnoreCase))
+        catch (Exception exception) when (exception is not OutOfMemoryException
+                                              and not StackOverflowException)
         {
-            throw new COMException(
-                $"连接前 WorkDir 读回 {actualDirectory ?? "(空)"}，期望 {expectedDirectory}。");
+            AppLog.Warn("外壳门卫连接前校验失败，继续连接。", exception);
         }
 
         connect();
     }
 
     /// <summary>
-    /// 用户显式启用启动项时，连接前必须确认 StartProgram/WorkDir 确实为空，
-    /// 否则上一次替代 shell 的残留值仍会屏蔽 Explorer。
+    /// 连接前尝试确认 StartProgram/WorkDir 确实为空；残留或读取失败只记录日志，仍继续连接。
     /// </summary>
     internal static void RunExplorerShellPreflightBeforeConnect(
         Func<object?> readStartProgram,
@@ -960,18 +1027,28 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         ArgumentNullException.ThrowIfNull(readStartProgram);
         ArgumentNullException.ThrowIfNull(readWorkingDirectory);
         ArgumentNullException.ThrowIfNull(connect);
-        var actualProgram = readStartProgram();
-        if (!IsUnsetConfiguredPath(actualProgram))
+        try
         {
-            throw new COMException(
-                $"连接前 StartProgram 读回 {actualProgram ?? "(空)"}，期望为空。");
+            var actualProgram = readStartProgram();
+            if (!IsUnsetConfiguredPath(actualProgram))
+            {
+                AppLog.Warn(
+                    $"连接前 StartProgram 读回 {actualProgram ?? "(空)"}，期望为空；继续连接。");
+            }
+            else
+            {
+                var actualDirectory = readWorkingDirectory();
+                if (!IsUnsetConfiguredPath(actualDirectory))
+                {
+                    AppLog.Warn(
+                        $"连接前 WorkDir 读回 {actualDirectory ?? "(空)"}，期望为空；继续连接。");
+                }
+            }
         }
-
-        var actualDirectory = readWorkingDirectory();
-        if (!IsUnsetConfiguredPath(actualDirectory))
+        catch (Exception exception) when (exception is not OutOfMemoryException
+                                              and not StackOverflowException)
         {
-            throw new COMException(
-                $"连接前 WorkDir 读回 {actualDirectory ?? "(空)"}，期望为空。");
+            AppLog.Warn("资源管理器外壳连接前校验失败，继续连接。", exception);
         }
 
         connect();
@@ -1040,11 +1117,11 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     }
 
     /// <summary>
-    /// 在触发 RDP 原生 <c>Connect</c> 前重新读回隔离属性。
-    /// 剪贴板隔离只在启用 MCP 时要求；任一读回缺失、类型异常或不匹配时
-    /// 都必须抛错且不得调用 <c>connect</c>。
+    /// 在触发 RDP 原生 <c>Connect</c> 前重新读回隔离属性。隔离属于尽力而为：
+    /// 键盘钩子或剪贴板重定向未确认时只记录日志并继续连接，不得拒绝连接。
+    /// 返回剪贴板隔离是否已确认（未要求隔离时返回 true）。
     /// </summary>
-    internal static void RunIsolationPreflightBeforeConnect(
+    internal static bool RunIsolationPreflightBeforeConnect(
         int expectedKeyboardHookMode,
         Func<object?> readKeyboardHookMode,
         bool requireClipboardIsolation,
@@ -1055,31 +1132,52 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         ArgumentNullException.ThrowIfNull(readClipboardRedirect);
         ArgumentNullException.ThrowIfNull(connect);
 
-        var hookMode = readKeyboardHookMode();
-        if (!MatchesKeyboardHookMode(hookMode, expectedKeyboardHookMode))
+        try
         {
-            // 与运行期策略保持一致：键盘钩子未确认时只记录日志，不阻止连接。
-            AppLog.Warn(
-                $"连接前 KeyboardHookMode 读回 {hookMode ?? "(空)"}，"
-                + $"期望 {expectedKeyboardHookMode}；继续连接。");
+            var hookMode = readKeyboardHookMode();
+            if (!MatchesKeyboardHookMode(hookMode, expectedKeyboardHookMode))
+            {
+                // 键盘钩子未确认不阻止连接。
+                AppLog.Warn(
+                    $"连接前 KeyboardHookMode 读回 {hookMode ?? "(空)"}，"
+                    + $"期望 {expectedKeyboardHookMode}；继续连接。");
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException
+                                              and not StackOverflowException)
+        {
+            AppLog.Warn("连接前 KeyboardHookMode 读回失败，继续连接。", exception);
         }
 
+        var clipboardConfirmed = !requireClipboardIsolation;
         if (requireClipboardIsolation)
         {
-            var clipboardRedirect = readClipboardRedirect();
-            if (!IsConfirmedFalse(clipboardRedirect))
+            try
             {
-                throw new COMException(
-                    $"连接前 RDP 剪贴板重定向读回 {clipboardRedirect ?? "(空)"}，拒绝建立隔离。");
+                var clipboardRedirect = readClipboardRedirect();
+                clipboardConfirmed = IsConfirmedFalse(clipboardRedirect);
+                if (!clipboardConfirmed)
+                {
+                    AppLog.Warn(
+                        $"连接前 RDP 剪贴板重定向读回 {clipboardRedirect ?? "(空)"}，"
+                        + "未能确认剪贴板隔离，继续连接。");
+                }
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException
+                                                  and not StackOverflowException)
+            {
+                clipboardConfirmed = false;
+                AppLog.Warn("连接前剪贴板隔离读回失败，继续连接。", exception);
             }
         }
 
         connect();
+        return clipboardConfirmed;
     }
 
     /// <summary>
     /// 只接受确实读回为 false 的布尔属性；属性缺失、类型异常或值为 true
-    /// 都必须阻止连接，不能把 null 转换成 false。
+    /// 都视为未确认（不阻止连接，但调用方不应标记隔离已生效）。
     /// </summary>
     internal static bool IsConfirmedFalse(object? actual)
     {
@@ -2338,7 +2436,7 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     /// 每一步都单独兜住异常：凭据设不上只是退回「让用户自己输」，
     /// 不该因为一个可选属性不支持就让整次连接失败。
     /// </summary>
-    /// <returns>可以继续连接返回 true；残留密码清不掉时返回 false。</returns>
+    /// <returns>始终允许继续连接。</returns>
     private bool ApplyCredentials(object client)
     {
         var credential = _credentialProvider?.Invoke();
@@ -2348,19 +2446,13 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
             // 「提供了但认证失败」，两种情况的修法完全不同。
             AppLog.Info("自动登录：本次连接没有可用凭据，将走交互式输入。");
 
-            // 控件会在多次连接间保留上一次的 ClearTextPassword；不清掉的话，
-            // 用户关闭自动登录后仍可能被旧密码静默登录。
+            // 控件会在多次连接间保留上一次的 ClearTextPassword；尽力清掉，
+            // 清不掉只记录日志并继续，不因残留密码清除失败而拒绝连接。
             if (!TryClearStoredPassword(client))
             {
-                // 无法确认旧密码已清除时不能继续连接：控件可能复用上一次的
-                // ClearTextPassword，绕过用户关闭自动登录的意图。
-                // 3 是非凭据、非交互式的通用错误码，具体原因看消息。
-                ReportConnectionFailure(
-                    "RDP 控件里残留的密码清除失败，已停止本次连接。",
-                    3,
-                    isLogonFailure: false,
-                    recoverableByRecreatingHost: true);
-                return false;
+                AppLog.Warn(
+                    "RDP 控件里残留的密码清除失败，继续连接；"
+                    + "若仍被旧凭据登录，请手动注销或重启程序。");
             }
 
             return true;

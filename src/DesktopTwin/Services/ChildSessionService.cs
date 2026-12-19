@@ -192,7 +192,6 @@ public sealed class ChildSessionService : IDisposable
     /// 避免旧的「有子会话」结果把同步刷新刚发布的「无会话」覆盖回去。
     /// </summary>
     private int _statusSnapshotVersion;
-    private int _isolationFailureInProgress;
 
     /// <summary>
     /// 当前会话是否已经完成过一次成功登录。用于区分「连接尝试失败」和
@@ -211,7 +210,7 @@ public sealed class ChildSessionService : IDisposable
     public event EventHandler<ChildSessionConnectionFailedEventArgs>? ConnectionFailed;
 
     /// <summary>
-    /// 输入隔离或启动项守卫失败，连接已被主动关闭。
+    /// 隔离未完成时的告警通知；仅告知，不停止会话，也不阻止连接/MCP。
     /// </summary>
     public event EventHandler<ChildSessionConnectionFailedEventArgs>? IsolationFailed;
 
@@ -876,10 +875,6 @@ public sealed class ChildSessionService : IDisposable
         {
             AppLog.Warn("环境预检失败，继续启动。", exception);
         }
-
-        // 上一轮因隔离失败而强制注销后，允许用户处理原因并重新发起连接；
-        // 新一轮仍然会逐项重新验证，不能沿用上一轮的失败标记。
-        Interlocked.Exchange(ref _isolationFailureInProgress, 0);
 
         // 远程桌面服务没起来时尽力拉起；起不来也继续尝试连接，失败后由诊断面板解释。
         var termServiceStarted = false;
@@ -1568,6 +1563,37 @@ public sealed class ChildSessionService : IDisposable
     }
 
     /// <summary>
+    /// 切换 MCP「关闭剪贴板同步」。仅影响 MCP 启用时的剪贴板隔离：
+    /// 勾选时关闭 RDP 剪贴板重定向（仅留在分身内），取消勾选时恢复 RDP
+    /// 默认剪贴板同步。已连接时分发一次 RDP 重连立即应用。
+    /// </summary>
+    /// <returns>是否触发了自动重连。</returns>
+    public bool SetMcpDisableClipboardSync(bool disabled)
+    {
+        ThrowIfDisposed();
+        var settings = _settings.Current.Mcp;
+        if (settings.DisableClipboardSync == disabled)
+        {
+            return false;
+        }
+
+        settings.DisableClipboardSync = disabled;
+        _settings.SaveSoon();
+        if (!settings.Enabled)
+        {
+            return false;
+        }
+
+        var window = EnsureDesktopWindow();
+        return ReconnectForRdpSettingChange(
+            window,
+            RdpSettingChange.Clipboard,
+            Locale.Get(disabled
+                ? "Svc.Status.McpClipboardIsolationOn"
+                : "Svc.Status.McpClipboardIsolationOff"));
+    }
+
+    /// <summary>
     /// 切换系统组合键的发送位置。需要重连 RDP 才生效。
     /// </summary>
     /// <returns>是否触发了自动重连。</returns>
@@ -1780,24 +1806,21 @@ public sealed class ChildSessionService : IDisposable
         var connection = window is null
             ? null
             : new RdpHostWatchModeConnection(window.RdpHost);
-        ApplyWatchModeTransition(
+        _watchModeVerified = ApplyWatchModeTransition(
             enabled,
             connection,
             _settings.Current.Session,
             _settings.SaveSoon,
             RefreshState);
-
-        // 连接存在时上面的调用只有在实际施加成功后才返回；
-        // 未连接时只记录期望状态，不能视为已验证。
-        _watchModeVerified = enabled && connection?.IsConnected == true;
     }
 
     /// <summary>
     /// 观看模式切换的纯编排核心。它只对现有连接调用 SetInputBlocked；接口不暴露
     /// 建连、登录或重连能力，因此回归测试不会靠一个从未被生产代码调用的重连桩
-    /// 来证明「没有重连」。
+    /// 来证明「没有重连」。隔离属于尽力而为：输入阻断未能确认时只记录日志，
+    /// 仍然保存设置并继续，不抛错也不回退。返回当前连接是否已确认进入观看模式。
     /// </summary>
-    internal static void ApplyWatchModeTransition(
+    internal static bool ApplyWatchModeTransition(
         bool enabled,
         IWatchModeRdpConnection? connection,
         SessionSettings sessionSettings,
@@ -1824,7 +1847,9 @@ public sealed class ChildSessionService : IDisposable
         if (result == RdpInputWindowApplyResult.Failed
             || (connected && result != RdpInputWindowApplyResult.Applied))
         {
-            throw new InvalidOperationException(Locale.Get("Mcp.WatchMode.Failed"));
+            AppLog.Warn(
+                $"观看模式输入隔离未能确认（result={result}，enabled={enabled}），"
+                + "仅保存设置并继续运行。");
         }
 
         sessionSettings.WatchMode = enabled;
@@ -1835,6 +1860,7 @@ public sealed class ChildSessionService : IDisposable
         refreshState(Locale.Get(enabled
             ? "Svc.Status.WatchModeOn"
             : "Svc.Status.WatchModeOff"));
+        return enabled && connected && result == RdpInputWindowApplyResult.Applied;
     }
 
     internal sealed class RdpHostWatchModeConnection : IWatchModeRdpConnection
@@ -3863,8 +3889,9 @@ public sealed class ChildSessionService : IDisposable
         // 新建和重建控件都要重新选默认 Explorer 外壳：控件实例换了之后
         // ConnectToChildSession 会拒绝未配置外壳的连接。
         ConfigureRdpShell(window);
-        // 剪贴板隔离只跟随 MCP 开关；未启用 MCP 时保持 RDP 默认剪贴板重定向。
-        window.RdpHost.SetClipboardIsolationProvider(() => _settings.Current.Mcp.Enabled);
+        // 剪贴板隔离跟随 MCP 开关与「关闭剪贴板同步」选项；未隔离时保持 RDP 默认剪贴板重定向。
+        window.RdpHost.SetClipboardIsolationProvider(
+            () => _settings.Current.Mcp.ShouldIsolateClipboard);
 
         // 配置完再订阅：配置中途抛异常时，重建流程才能安全地把订阅补回去。
         SubscribeRdpHostEvents(window);
@@ -4100,132 +4127,28 @@ public sealed class ChildSessionService : IDisposable
         RefreshState();
     }
 
+    /// <summary>
+    /// 启动项守卫报告隔离未完成：只记录日志并通知上层，不强制断开或注销会话，
+    /// 当前分身继续运行（隔离属于尽力而为）。
+    /// </summary>
     private void OnStartupGuardIsolationFailure(uint sessionId, string message)
     {
-        if (_disposed || Volatile.Read(ref _isolationFailureInProgress) != 0)
+        if (_disposed)
         {
             return;
         }
 
-        var expectedGeneration = _startGeneration;
-
-        void Abort()
-        {
-            _ = AbortForIsolationFailureAsync(sessionId, message, expectedGeneration);
-        }
-
-        if (_dispatcher.CheckAccess())
-        {
-            Abort();
-            return;
-        }
-
-        // 绝不能在这个回调里同步停止守卫：回调由守卫的监控线程发起，
-        // Dispose 会等待该线程结束，同步调用会形成自锁。
-        if (!_dispatcher.HasShutdownStarted && !_dispatcher.HasShutdownFinished)
-        {
-            try
-            {
-                _dispatcher.BeginInvoke(new Action(Abort));
-                return;
-            }
-            catch (InvalidOperationException)
-            {
-                // 调度器刚好开始关闭，改用线程池执行同一套 fail-closed 流程。
-            }
-        }
-
-        _ = Task.Run(Abort);
-    }
-
-    /// <summary>
-    /// 隔离失败时的最后一道输入屏障：立即再次尝试禁用输入窗口、主动断开 RDP，
-    /// 并隐藏宿主窗口。后续注销失败也不能让一个可能接收本机输入的窗口继续显示。
-    /// </summary>
-    private void EmergencyDetachDesktopForIsolationFailure()
-    {
-        var window = _desktopWindow;
-        if (window is null)
-        {
-            return;
-        }
-
+        AppLog.Warn($"启动项隔离未完成（会话 {sessionId}），当前分身继续运行：{message}");
         try
         {
-            var result = window.RdpHost.SetInputBlocked(blocked: true);
-            if (result != RdpInputWindowApplyResult.Applied)
-            {
-                AppLog.Warn("隔离失败时再次屏蔽输入窗口仍未得到原生确认：" + result);
-            }
-        }
-        catch (Exception exception) when (exception is COMException
-                                              or TargetInvocationException
-                                              or InvalidOperationException
-                                              or InvalidCastException)
-        {
-            AppLog.Warn("隔离失败时再次屏蔽输入窗口出错，继续强制断开。", exception);
-        }
-
-        TryDisconnectRdpHost();
-
-        try
-        {
-            window.Hide();
-        }
-        catch (InvalidOperationException exception)
-        {
-            // WPF 正在关闭时窗口已经不可交互，断开操作仍已执行。
-            AppLog.Warn("隔离失败时隐藏桌面窗口未完成。", exception);
-        }
-    }
-
-    private async Task AbortForIsolationFailureAsync(
-        uint? expectedSessionId,
-        string message,
-        int expectedGeneration)
-    {
-        if (!IsCurrentLoginGeneration(expectedGeneration, Volatile.Read(ref _startGeneration)))
-        {
-            return;
-        }
-
-        if (Interlocked.Exchange(ref _isolationFailureInProgress, 1) != 0)
-        {
-            return;
-        }
-
-        try
-        {
-            // 输入隔离刚被判定为不可信时必须先切断本机与分身的输入通道，
-            // 再去查询 WTS 并注销。WTS 查询、任务计划程序或杀软都可能失败；
-            // 若把断开留到 LogoffAndHideCoreAsync 里，任何一次前置失败都会让
-            // 仍可接收输入的 RDP 窗口留在屏幕上，违背“主桌面输入绝不进入分身”。
-            EmergencyDetachDesktopForIsolationFailure();
-            AppLog.Error("输入隔离失败，正在强制注销子会话：" + message);
-            var loggedOff = await LogoffAndHideCoreAsync(expectedSessionId, expectedGeneration)
-                .ConfigureAwait(true);
-            if (!loggedOff)
-            {
-                Interlocked.Exchange(ref _isolationFailureInProgress, 0);
-                return;
-            }
-
-            if (_startupSnooze.IsSnoozed)
-            {
-                message += "；启动项仍保持临时隔离，程序会在下次启动时继续恢复。";
-            }
-        }
-        catch (Exception exception)
-        {
-            AppLog.Error("输入隔离失败后的注销流程未完成。", exception);
-            message += "；注销失败：" + exception.GetBaseException().Message;
-        }
-        finally
-        {
-            RefreshState(message);
             IsolationFailed?.Invoke(
                 this,
                 new ChildSessionConnectionFailedEventArgs(message, 0));
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException
+                                              and not StackOverflowException)
+        {
+            AppLog.Warn("通知启动项隔离未完成状态失败。", exception);
         }
     }
 
@@ -4246,7 +4169,7 @@ public sealed class ChildSessionService : IDisposable
         var settingsReconnectPending = _pendingRdpSettingChanges != RdpSettingChange.None;
         if (!ShouldAcceptRdpConnectionFailure(
                 _disposed,
-                Volatile.Read(ref _isolationFailureInProgress) != 0,
+                isolationFailureInProgress: false,
                 senderIsForeign,
                 connectionAttemptPending,
                 settingsReconnectPending,
@@ -4477,12 +4400,6 @@ public sealed class ChildSessionService : IDisposable
     // 使用 OnLoginComplete 等待实际登录完成，避免依赖固定时长的延时。
     private async void OnRdpLoginCompleted(object? sender, EventArgs e)
     {
-        if (Volatile.Read(ref _isolationFailureInProgress) != 0)
-        {
-            // 失败关闭已经发起注销时，迟到的登录事件不能把连接重新标记为成功。
-            return;
-        }
-
         // 会话登录事件属于事件到达时的这一代连接；这期间用户完全可能注销并
         // 重新启动，因此代际必须在这里冻结，不能在后续处理之后读取最新值。
         var loginGeneration = Volatile.Read(ref _startGeneration);
@@ -4544,12 +4461,10 @@ public sealed class ChildSessionService : IDisposable
         if (!IsCurrentLoginGeneration(
                 loginGeneration,
                 Volatile.Read(ref _startGeneration))
-            || Volatile.Read(ref _isolationFailureInProgress) != 0
             || !IsCurrentAttempt())
         {
-            // 旧连接或已判定隔离失败的连接不能继续消费新连接的完成源、
-            // 自动启动标记或设置状态。
-            AppLog.Info("忽略已被后续启动或隔离失败取代的 RDP 登录完成事件。");
+            // 旧连接不能继续消费新连接的完成源、自动启动标记或设置状态。
+            AppLog.Info("忽略已被后续启动取代的 RDP 登录完成事件。");
             return;
         }
 
@@ -4583,7 +4498,7 @@ public sealed class ChildSessionService : IDisposable
 
         // 如果 MCP 是在连接过程中（状态 0/2）开启的，连接建立时按旧设置放开了
         // 剪贴板重定向。这里补一次隔离，避免 MCP 剪贴板工具桥接主桌面。
-        if (_settings.Current.Mcp.Enabled
+        if (_settings.Current.Mcp.ShouldIsolateClipboard
             && _desktopWindow?.RdpHost.ClipboardIsolationApplied != true
             && !TryStopRdpClipForClipboardIsolation(out var clipboardIsolationError))
         {
@@ -4681,7 +4596,6 @@ public sealed class ChildSessionService : IDisposable
         if (!IsCurrentLoginGeneration(
                 loginGeneration,
                 Volatile.Read(ref _startGeneration))
-            || Volatile.Read(ref _isolationFailureInProgress) != 0
             || !_autoLaunchPending)
         {
             return;
@@ -4692,10 +4606,9 @@ public sealed class ChildSessionService : IDisposable
         if (_disposed
             || !IsCurrentLoginGeneration(
                 loginGeneration,
-                Volatile.Read(ref _startGeneration))
-            || Volatile.Read(ref _isolationFailureInProgress) != 0)
+                Volatile.Read(ref _startGeneration)))
         {
-            // 让出 UI 队列后可能已经注销、重启或判定隔离失败；旧续体不能
+            // 让出 UI 队列后可能已经注销、重启；旧续体不能
             // 消费新一轮的 _autoLaunchPending，更不能把目标程序拉进新会话。
             return;
         }
@@ -4715,8 +4628,7 @@ public sealed class ChildSessionService : IDisposable
                     // 已经失效的批次不再启动剩余程序。
                     if (!IsCurrentLoginGeneration(
                             loginGeneration,
-                            Volatile.Read(ref _startGeneration))
-                        || Volatile.Read(ref _isolationFailureInProgress) != 0)
+                            Volatile.Read(ref _startGeneration)))
                     {
                         AppLog.Info("登录代际已变化，停止剩余自动启动目标。");
                         return;
@@ -5162,11 +5074,12 @@ public sealed class ChildSessionService : IDisposable
                 requireSettingsReconnect: (settingChange & ~RdpSettingChange.Resolution) != RdpSettingChange.None,
                 exactDesktopSize: !AutomaticDesktopSizeEnabled);
         }
-        catch
+        catch (Exception exception) when (exception is not OutOfMemoryException
+                                              and not StackOverflowException)
         {
             _pendingRdpSettingChanges = previousSettingChanges;
             // 替代重连没有启动成功：恢复旧代次、旧的设置重试状态，
-            // 让之前仍在等待的设置重试继续有效。
+            // 让之前仍在等待的设置重试继续有效；设置本身保留，不因失败回退。
             if (transferredFixedTarget is { } transferred)
             {
                 _resolutionConfirmationPendingFor = null;
@@ -5181,7 +5094,11 @@ public sealed class ChildSessionService : IDisposable
                 _rdpSettingsReconnectRetriesRemaining = 0;
             }
 
-            throw;
+            AppLog.Warn(
+                "RDP 设置重连未能启动，设置已保存并继续使用当前连接："
+                + exception.GetBaseException().Message,
+                exception);
+            return false;
         }
 
         RefreshState(Locale.Format("Svc.Status.SettingAppliedReconnecting", operationMessage));
@@ -5195,6 +5112,7 @@ public sealed class ChildSessionService : IDisposable
         SystemShortcuts = 1,
         Audio = 2,
         Resolution = 4,
-        LocalGraphics = 8
+        LocalGraphics = 8,
+        Clipboard = 16
     }
 }
