@@ -14,11 +14,21 @@ internal static class CursorInput
         if (!SetCursorPos(x, y)) throw new Win32Exception(Marshal.GetLastPInvokeError());
     }
 
+    internal static bool TryCursor(out (int X, int Y) position)
+    {
+        var success = GetCursorPos(out var point);
+        position = (point.X, point.Y);
+        return success;
+    }
+
     internal static (int X, int Y) Cursor()
     {
-        if (!GetCursorPos(out var point)) throw new Win32Exception(Marshal.GetLastPInvokeError());
-        return (point.X, point.Y);
+        if (!TryCursor(out var position)) throw new Win32Exception(Marshal.GetLastPInvokeError());
+        return position;
     }
+
+    internal static IntPtr WindowAt(int x, int y) =>
+        WindowFromPoint(new NativePoint { X = x, Y = y });
 
     [StructLayout(LayoutKind.Sequential)]
     private struct NativePoint
@@ -34,4 +44,7 @@ internal static class CursorInput
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetCursorPos(out NativePoint point);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr WindowFromPoint(NativePoint point);
 }
