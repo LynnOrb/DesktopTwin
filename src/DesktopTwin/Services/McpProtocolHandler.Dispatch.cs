@@ -93,14 +93,21 @@ internal sealed partial class McpProtocolHandler
         payload["waitTimedOut"] = true;
         var ambiguous = wait.Window is null
                         && string.Equals(wait.Error, "ambiguous_window_target", StringComparison.Ordinal);
-        var queryFailed = wait.Window is null && wait.Error is not null && !ambiguous;
+        var unverifiedTarget = wait.Window is null
+                               && string.Equals(wait.Error, "window_target_unverified", StringComparison.Ordinal);
+        var queryFailed = wait.Window is null
+                          && wait.Error is not null
+                          && !ambiguous
+                          && !unverifiedTarget;
         payload["waitErrorCode"] = ambiguous
             ? "ambiguous_window_target"
-            : queryFailed
-                ? "window_query_failed"
-                : wait.Window is null
-                    ? "window_not_found"
-                    : "window_not_stable";
+            : unverifiedTarget
+                ? "window_target_unverified"
+                : queryFailed
+                    ? "window_query_failed"
+                    : wait.Window is null
+                        ? "window_not_found"
+                        : "window_not_stable";
         if (wait.Window is not null)
         {
             // 匹配到窗口但没达到 stabilityMs：保留窗口信息，但明确标记未稳定。
@@ -114,13 +121,15 @@ internal sealed partial class McpProtocolHandler
             payload["waitError"] = wait.Error;
         }
 
-        var waitMessage = ambiguous
-            ? "ambiguous_window_target: 启动后匹配到多个窗口，无法确定目标；请用 processId 或更精确的 className/titleContains。"
-            : queryFailed
-                ? "window_query_failed: 程序已启动，但读取窗口列表失败。"
-                : wait.Window is null
-                    ? "window_not_found: 程序已启动，但等待窗口超时。"
-                    : "window_not_stable: 程序已启动，但窗口未在超时前达到稳定时长。";
+        var waitMessage = unverifiedTarget
+            ? "window_target_unverified: 程序已启动，但未返回可用于绑定窗口的 PID，无法确认等待到的窗口属于本次启动；请显式提供 processId 或使用可返回 PID 的启动方式。"
+            : ambiguous
+                ? "ambiguous_window_target: 启动后匹配到多个窗口，无法确定目标；请用 processId 或更精确的 className/titleContains。"
+                : queryFailed
+                    ? "window_query_failed: 程序已启动，但读取窗口列表失败。"
+                    : wait.Window is null
+                        ? "window_not_found: 程序已启动，但等待窗口超时。"
+                        : "window_not_stable: 程序已启动，但窗口未在超时前达到稳定时长。";
         return await FinishAsync(
                 launchArguments,
                 RebuildToolResponse(
@@ -149,6 +158,13 @@ internal sealed partial class McpProtocolHandler
         var titleContains = ReadString(condition["titleContains"]);
         var className = ReadString(condition["className"]);
         var processId = ReadInteger(condition["processId"]);
+        if (processId is null && launchedProcessId <= 0)
+        {
+            // 启动成功但拿不到 PID 且调用方也未提供 processId 时，无法证明任何
+            // 同名窗口属于本次启动；不能把已存在的窗口当作启动结果返回。
+            return (null, 0, "window_target_unverified", false);
+        }
+
         var stopwatch = Stopwatch.StartNew();
         JsonObject? candidate = null;
         string? candidateKey = null;

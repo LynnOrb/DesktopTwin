@@ -42,6 +42,8 @@ namespace DesktopTwinSessionAgent
         private const int MaxQueuedOrdinaryConnections = 4;
         private const int MaxConnectionHandlers = MaxConcurrentConnections + MaxQueuedOrdinaryConnections;
         private const int MaxConcurrentCancelConnections = 8;
+        private const int MaxPendingCancellations = 64;
+        private const long PendingCancellationLifetimeTicks = 30L * TimeSpan.TicksPerSecond;
         private const string CancelPipeSuffix = ".cancel";
         private const int InputQueueCapacity = 16;
         private const int ControlHeartbeatIntervalMilliseconds = 2000;
@@ -58,6 +60,8 @@ namespace DesktopTwinSessionAgent
         private readonly object _requestLock = new object();
         private readonly Dictionary<string, RequestContext> _activeRequests =
             new Dictionary<string, RequestContext>(StringComparer.Ordinal);
+        private readonly Dictionary<string, long> _pendingCancellations =
+            new Dictionary<string, long>(StringComparer.Ordinal);
         private readonly BlockingCollection<InputWorkItem> _inputQueue =
             new BlockingCollection<InputWorkItem>(InputQueueCapacity);
         private int _connectionHandlers;
@@ -179,7 +183,6 @@ namespace DesktopTwinSessionAgent
                 NamedPipeServerStream pipe = null;
                 try
                 {
-                    _listenerReady = false;
                     if (Interlocked.CompareExchange(ref _connectionHandlers, 0, 0)
                         >= MaxConnectionHandlers)
                     {
@@ -568,11 +571,33 @@ namespace DesktopTwinSessionAgent
                         StartedTicks = Stopwatch.GetTimestamp(),
                         DeadlineTicks = ResolveDeadlineTicks(request)
                     };
+                    var cancelledBeforeRegistration = false;
                     if (!String.IsNullOrEmpty(id))
                     {
                         lock (_requestLock)
                         {
+                            long cancellationExpires;
+                            if (_pendingCancellations.TryGetValue(
+                                    id,
+                                    out cancellationExpires))
+                            {
+                                _pendingCancellations.Remove(id);
+                                cancelledBeforeRegistration =
+                                    cancellationExpires > DateTime.UtcNow.Ticks;
+                            }
+
                             _activeRequests[id] = context;
+                        }
+
+                        if (cancelledBeforeRegistration)
+                        {
+                            try
+                            {
+                                context.Cancellation.Cancel();
+                            }
+                            catch (ObjectDisposedException)
+                            {
+                            }
                         }
                     }
 
@@ -687,7 +712,31 @@ namespace DesktopTwinSessionAgent
             {
                 if (!_activeRequests.TryGetValue(id, out context))
                 {
-                    return false;
+                    // 取消请求可能通过独立管道先于原请求登记到达；保留一个有界、
+                    // 会过期的早期取消标记，由原请求登记时原子消费。
+                    var now = DateTime.UtcNow.Ticks;
+                    PrunePendingCancellationsLocked(now);
+                    if (_pendingCancellations.Count >= MaxPendingCancellations)
+                    {
+                        string oldestKey = null;
+                        long oldestExpiry = long.MaxValue;
+                        foreach (var pair in _pendingCancellations)
+                        {
+                            if (pair.Value < oldestExpiry)
+                            {
+                                oldestExpiry = pair.Value;
+                                oldestKey = pair.Key;
+                            }
+                        }
+
+                        if (oldestKey != null)
+                        {
+                            _pendingCancellations.Remove(oldestKey);
+                        }
+                    }
+
+                    _pendingCancellations[id] = now + PendingCancellationLifetimeTicks;
+                    return true;
                 }
             }
 
@@ -699,6 +748,28 @@ namespace DesktopTwinSessionAgent
             catch (ObjectDisposedException)
             {
                 return false;
+            }
+        }
+
+        private void PrunePendingCancellationsLocked(long now)
+        {
+            if (_pendingCancellations.Count == 0)
+            {
+                return;
+            }
+
+            var expired = new List<string>();
+            foreach (var pair in _pendingCancellations)
+            {
+                if (pair.Value <= now)
+                {
+                    expired.Add(pair.Key);
+                }
+            }
+
+            for (var i = 0; i < expired.Count; i++)
+            {
+                _pendingCancellations.Remove(expired[i]);
             }
         }
 

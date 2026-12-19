@@ -2554,6 +2554,44 @@ public sealed class McpProtocolHandlerTests
     }
 
     [Fact]
+    public async Task process_launch未返回PID时不接受已有同名窗口()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_process_launch"] = JsonSerializer.SerializeToElement(new
+        {
+            started = true
+        });
+        bridge.Results["desktop_window_list"] = JsonSerializer.SerializeToElement(new
+        {
+            windows = new[]
+            {
+                new
+                {
+                    windowId = 77,
+                    processId = 999,
+                    title = "Notepad",
+                    className = "Notepad",
+                    visible = true,
+                    bounds = new { left = 0, top = 0, width = 400, height = 300 }
+                }
+            },
+            count = 1
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_process_launch","arguments":{"target":"C:\\Windows\\System32\\notepad.exe","waitForWindow":{"className":"Notepad"},"waitTimeoutMs":100}}}
+            """), CancellationToken.None);
+
+        Assert.True(response!["result"]!["isError"]!.GetValue<bool>());
+        var payload = response["result"]!["structuredContent"]!;
+        Assert.True(payload["started"]!.GetValue<bool>());
+        Assert.Equal("window_target_unverified", payload["waitErrorCode"]!.GetValue<string>());
+        Assert.Null(payload["window"]);
+        Assert.DoesNotContain("desktop_window_list", bridge.Operations);
+    }
+
+    [Fact]
     public async Task observe返回目标窗口的弹窗()
     {
         var bridge = new RecordingBridge();

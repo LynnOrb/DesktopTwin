@@ -270,7 +270,7 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 - 代理最多并发执行 16 个普通控制请求；只读查询（状态、窗口/进程列表、截图、UIA 等）不会因为另一个输入请求正在执行而排队。普通连接超过并发上限时返回 `input_busy`。
 - 取消请求走独立监听的 `<control-pipe>.cancel` 管道，不受普通请求满载或慢请求帧读取影响；该管道仍执行相同的会话/权限校验与 HMAC 握手，只接受 `desktop_cancel_request`。
 - 键鼠、剪贴板、窗口聚焦/关闭由单个 STA 输入 worker 串行执行；输入队列容量 16，满时返回 `input_busy`。
-- 每个代理请求带 `deadlineMs`；超时返回 `input_timeout` 或 `operation_timeout`，宿主取消或超时会通过取消管道尽力发送 `desktop_cancel_request`（请求尚未开始写入时不发送），代理停止后续输入并释放已按下的键/鼠标按钮。
+- 每个代理请求带 `deadlineMs`；超时返回 `input_timeout` 或 `operation_timeout`，宿主取消或超时会通过取消管道尽力发送 `desktop_cancel_request`（请求尚未开始写入时不发送），代理停止后续输入并释放已按下的键/鼠标按钮。取消可能先于原请求登记到达，代理会保留有界、30 秒过期的早期取消标记并在登记时原子消费。
 - 代理每 2 秒刷新 `session-agent-control-heartbeat.txt`；如果控制线程或输入任务持续超过 45 秒没有进展，心跳停止刷新，宿主超过 60 秒判定控制通道卡死并重启代理（进程心跳正常也会重启）。
 
 | 场景 | 后台 click | 后台 type | 建议 |
@@ -372,7 +372,7 @@ desktop_browser_close {"browserId":"br-99d5d996c504","force":true}
 | `desktop_process_launch` | 启动可执行程序，可等待窗口 | `target`；可选 `arguments`、`workingDirectory`、`elevated`、`waitForWindow`、`stabilityMs`、`waitTimeoutMs` |
 | `desktop_process_kill` | 结束分身会话进程 | `processId`；可选 `elevated` |
 
-`desktop_window_close` 不会强制结束保存确认。`process_launch` 的 `waitForWindow` 支持 `titleContains`/`className`/`processId`；`stabilityMs>0` 时要求同一窗口几何持续该毫秒数，默认 0 匹配即返回。等待会优先绑定本次启动的 PID；多个候选且都不属于它时返回 `ambiguous_window_target`，不会误认已存在的同名窗口。结果带 `window`、`waitElapsedMs`、`windowStable`；超时 `window_not_found` 但保留启动结果。窗口/进程操作都校验当前子会话，拒绝跨会话目标和后台代理自身。
+`desktop_window_close` 不会强制结束保存确认。`process_launch` 的 `waitForWindow` 支持 `titleContains`/`className`/`processId`；`stabilityMs>0` 时要求同一窗口几何持续该毫秒数，默认 0 匹配即返回。等待只接受本次启动 PID 的窗口；多个候选且都不属于它时返回 `ambiguous_window_target`；启动未返回 PID 且调用方未显式提供 `processId` 时返回 `window_target_unverified`，不会误认已存在的同名窗口。结果带 `window`、`waitElapsedMs`、`windowStable`；超时 `window_not_found` 但保留启动结果。窗口/进程操作都校验当前子会话，拒绝跨会话目标和后台代理自身。
 
 `window_list` 和 `observe.windows` 还会返回三个提示字段，供客户端在动作前选路径：
 
