@@ -1,6 +1,6 @@
 # Desktop Twin · UI language file (English)
 #
-# 759 entries · for Desktop Twin 0.5.1 · see Localization/README.md
+# 769 entries · for Desktop Twin 0.6.0 · see Localization/README.md
 #
 # How to use: rename this file to DesktopTwin.lng and put it next to
 # DesktopTwin.exe (same base name as the executable). There is no language
@@ -92,12 +92,18 @@ Menu.Mcp.Enable.ToolTip=Allow local MCP clients to capture and control the twin 
 Menu.Mcp.AllowElevated=Automatically allow MCP elevation
 Menu.Mcp.CopyConfig=Copy MCP client configuration
 Menu.Mcp.CopyConfig.ToolTip=Copies JSON containing the random access token. Paste it only into an MCP client you trust; the token grants control of the twin desktop.
+Menu.Mcp.AllowRdpScreenshot=Allow RDP screenshots
+Menu.Mcp.AllowRdpScreenshot.ToolTip=Allow MCP to capture the host-side RDP control window (transport=rdp), and allow auto mode to fall back to RDP when the agent screenshot fails or is all black. This may bypass screenshot blocking inside the twin session; when disabled, only agent screenshots are used. Allowed by default.
+Menu.Mcp.TextOnly=Text-only mode
+Menu.Mcp.TextOnly.ToolTip=MCP returns no screenshot images: observe/act omit screenshots and desktop_screenshot returns a text explanation. UIA, window and action results are unaffected. Disabled by default.
+Menu.Mcp.DisableClipboardSync=Disable clipboard sync
+Menu.Mcp.DisableClipboardSync.ToolTip=When MCP is enabled, disables RDP clipboard redirection and best-effort terminates rdpclip in the twin session to prevent clipboard sharing with the main desktop. Enabled by default; unchecking immediately reconnects RDP to restore clipboard sync.
 Mcp.Status.Disabled=MCP control is not enabled
 Mcp.Status.Failed=MCP service is not running
 Mcp.Status.WaitingForSession=MCP listening on 127.0.0.1:{0}; waiting for the twin desktop to connect
 Mcp.Status.WaitingForAgent=MCP listening on 127.0.0.1:{0}; starting the twin agent
 Mcp.Status.Ready=MCP ready (127.0.0.1:{0})
-Mcp.WatchMode.Failed=Could not enable watch mode for MCP control; MCP service startup was refused to prevent local mouse and keyboard input from being mirrored to the main desktop.
+Mcp.WatchMode.Failed=Could not confirm watch-mode input isolation for MCP; continuing anyway.
 Mcp.Elevation.Title=Allow MCP administrator operation
 Mcp.Elevation.Message=The MCP client requested the following operation with administrator privileges:
 Mcp.Elevation.Allow=Allow
@@ -389,6 +395,8 @@ Svc.Status.Launched=Launched {1} in the twin (session {0})
 Svc.Status.LaunchedElevated= (administrator)
 Svc.Error.NoSession=No twin session is available. Start Desktop Twin first.
 Svc.Status.RdpSettingsApplied=Reconnected automatically; the RDP settings are in effect
+Svc.Status.McpClipboardIsolationOn=Clipboard sync disabled
+Svc.Status.McpClipboardIsolationOff=Clipboard sync restored
 Svc.Status.ResolutionUnconfirmed=Resolution {0} × {1} was not confirmed by RDP
 Svc.Status.LoginInitialized=Desktop Twin sign-in finished
 Svc.Status.AutoLaunchSkippedAdmin=Auto-launch skipped: launching as administrator has to be confirmed once in the menu first
@@ -573,7 +581,9 @@ Notify.RelativeMouse.Disabled=Game mouse (send mouse movement) turned off.
 Notify.RelativeMouse.ChannelFailed=Game mouse is temporarily unavailable: {0}. Normal desktop use continues; turn the option off and on to retry.
 Notify.SettingsSwitchFailed.Title=Could not change the setting
 Notify.SystemShortcuts.Applying=RDP is reconnecting automatically; the system shortcut setting applies once it is done.
-Notify.SystemShortcuts.NextConnect=There is no twin session right now; the system shortcut setting applies on the next connection.
+Notify.SystemShortcuts.NextConnect=The system shortcut setting was saved and will apply on the next connection.
+Notify.ClipboardSync.Applying=RDP is reconnecting automatically; the Disable clipboard sync setting applies once it is done.
+Notify.ClipboardSync.NextConnect=The Disable clipboard sync setting was saved and will apply on the next connection.
 Notify.SettingsApplying=Applying settings
 Notify.SettingsSaved=Settings saved
 Hotkey.Registered.Failed.Title=Could not register the hotkey
