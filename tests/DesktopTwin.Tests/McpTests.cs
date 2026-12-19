@@ -667,6 +667,8 @@ public sealed class McpProtocolHandlerTests
     [InlineData("desktop_mouse_click", """{"x":1,"y":1,"clicks":0}""", "不能小于 1")]
     [InlineData("desktop_mouse_drag", """{"fromX":1,"fromY":1,"toX":2,"toY":2,"durationMs":10001}""", "不能大于 10000")]
     [InlineData("desktop_keyboard_key", """{"key":"A","repeat":101}""", "不能大于 100")]
+    [InlineData("desktop_keyboard_type", """{"text":"a","intervalMs":5001}""", "不能大于 5000")]
+    [InlineData("desktop_keyboard_type", """{"text":"a","intervalMs":-1}""", "不能小于 0")]
     [InlineData("desktop_keyboard_hotkey", """{"keys":[]}""", "至少需要 1")]
     [InlineData("desktop_keyboard_hotkey", """{"keys":["A","B","C","D","E","F","G","H","I"]}""", "最多只能包含 8")]
     [InlineData("desktop_screenshot", """{"width":0,"height":10}""", "不能小于 1")]
@@ -1267,6 +1269,53 @@ public sealed class McpProtocolHandlerTests
         Assert.Equal("你好", arguments.GetProperty("text").GetString());
         Assert.Equal("uia", arguments.GetProperty("mode").GetString());
         Assert.Equal(5, arguments.GetProperty("elementId").GetInt32());
+    }
+
+    [Fact]
+    public async Task desktop_keyboard_type转发intervalMs参数()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_keyboard_type"] = JsonSerializer.SerializeToElement(new
+        {
+            length = 2,
+            mode = "unicode",
+            intervalMs = 120
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(CreateToolCall(
+            "desktop_keyboard_type",
+            new JsonObject
+            {
+                ["text"] = "ab",
+                ["mode"] = "unicode",
+                ["intervalMs"] = 120
+            }), CancellationToken.None);
+
+        Assert.Null(response!["error"]);
+        var arguments = bridge.ArgumentsByOperation["desktop_keyboard_type"];
+        Assert.Equal(120, arguments.GetProperty("intervalMs").GetInt32());
+    }
+
+    [Fact]
+    public async Task act的type步骤转发intervalMs参数()
+    {
+        var bridge = new RecordingBridge();
+        bridge.Results["desktop_keyboard_type"] = JsonSerializer.SerializeToElement(new
+        {
+            length = 2,
+            mode = "unicode",
+            intervalMs = 150
+        });
+
+        var handler = new McpProtocolHandler(bridge, () => "DesktopTwin.AgentControl.test");
+        var response = await handler.HandleAsync(JsonNode.Parse("""
+            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"desktop_act","arguments":{"steps":[{"action":"type","text":"ab","mode":"unicode","intervalMs":150}]}}}
+            """), CancellationToken.None);
+
+        Assert.False(response!["result"]!["isError"]!.GetValue<bool>());
+        var arguments = bridge.ArgumentsByOperation["desktop_keyboard_type"];
+        Assert.Equal(150, arguments.GetProperty("intervalMs").GetInt32());
     }
 
     [Fact]

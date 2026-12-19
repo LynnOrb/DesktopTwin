@@ -242,7 +242,7 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 
 | 工具 | 作用 | 主要参数 |
 | --- | --- | --- |
-| `desktop_keyboard_type` | 向焦点窗口或 UIA 元素输入文本 | `text`；可选 `mode`、`elementId`、`delivery`、`windowId`、`activate` |
+| `desktop_keyboard_type` | 向焦点窗口或 UIA 元素输入文本 | `text`；可选 `mode`、`intervalMs`、`elementId`、`delivery`、`windowId`、`activate` |
 | `desktop_keyboard_key` | 按下、松开或按住一个键 | `key`；可选 `action`、`repeat`、`holdMs`、`windowId`、`activate` |
 | `desktop_keyboard_hotkey` | 发送组合键 | `keys`；可选 `holdMs`、`windowId`、`activate` |
 
@@ -258,6 +258,8 @@ desktop_procedure_run {"name":"notepad-smoke","parameters":{"name":"world"}}
 | `unicode` | 逐字符 Unicode SendInput |
 
 带 `windowId` 时先恢复并默认激活窗口；`mode=uia` 直接写元素，不需要前台焦点。act 的 `type` 可直接给 `elementId`；顶层 `windowId` + `focusFirst=true` 只激活窗口，不会把最大化窗口退回普通尺寸。
+
+`keyboard_type` 可选 `intervalMs`（0–5000，默认 0）：仅在前景 Unicode SendInput 路径（`mode=unicode`，或 `auto` 回退到 Unicode）逐字符发送时，在字符之间等待指定毫秒数；不增加随机抖动，最后一个字符后不等待。`uia`、`clipboard`、`delivery=background` 忽略该参数。所有字符间隔的总时长上限为 20 秒。`desktop_act` 的 `type` 步骤同样支持 `intervalMs`。
 
 ### 后台输入
 

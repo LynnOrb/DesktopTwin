@@ -1271,6 +1271,7 @@ internal sealed partial class McpProtocolHandler
 
                 var arguments = new JsonObject { ["text"] = text };
                 CopyIfPresent(step, arguments, "mode");
+                CopyIfPresent(step, arguments, "intervalMs");
                 CopyIfPresent(step, arguments, "elementId");
                 return ("desktop_keyboard_type", arguments, null);
             }

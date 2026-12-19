@@ -2457,6 +2457,21 @@ namespace DesktopTwinSessionAgent
                 };
             }
 
+            // 仅前景 Unicode/auto 回退路径使用逐字符间隔；UIA、剪贴板、后台路径忽略该参数。
+            var intervalMs = HasValue(args, "intervalMs") ? GetInt(args, "intervalMs", 0, 5000) : 0;
+            if (intervalMs > 0)
+            {
+                var estimatedGaps = Math.Max(0, characterCount - 1);
+                if ((long)estimatedGaps * intervalMs > 20000L)
+                {
+                    throw new AgentOperationException(
+                        "invalid_arguments",
+                        "intervalMs 与文本长度计算的总间隔不能超过 20000 毫秒。");
+                }
+            }
+
+            var sentCharacters = 0;
+
             for (var i = 0; i < text.Length; i++)
             {
                 if ((i & 31) == 0)
@@ -2469,6 +2484,7 @@ namespace DesktopTwinSessionAgent
                     && i + 1 < text.Length
                     && Char.IsLowSurrogate(text[i + 1]))
                 {
+                    WaitCharacterInterval(intervalMs, ref sentCharacters);
                     SendUnicodeCharacterPair(character, text[i + 1]);
                     i++;
                     continue;
@@ -2481,30 +2497,40 @@ namespace DesktopTwinSessionAgent
                         continue;
                     }
 
+                    WaitCharacterInterval(intervalMs, ref sentCharacters);
                     SendVirtualKey(0x0D, false);
                     continue;
                 }
 
                 if (character == '\n')
                 {
+                    WaitCharacterInterval(intervalMs, ref sentCharacters);
                     SendVirtualKey(0x0D, false);
                     continue;
                 }
 
                 if (character == '\t')
                 {
+                    WaitCharacterInterval(intervalMs, ref sentCharacters);
                     SendVirtualKey(0x09, false);
                     continue;
                 }
 
+                WaitCharacterInterval(intervalMs, ref sentCharacters);
                 SendUnicodeCharacter(character);
             }
 
-            return new Dictionary<string, object>
+            var result = new Dictionary<string, object>
             {
                 { "length", characterCount },
                 { "mode", "unicode" }
             };
+            if (intervalMs > 0)
+            {
+                result["intervalMs"] = intervalMs;
+            }
+
+            return result;
         }
 
         private static object WriteTextWithUia(int elementId, string text)
@@ -3756,6 +3782,16 @@ namespace DesktopTwinSessionAgent
                     "background_not_supported",
                     "目标窗口拒绝后台鼠标消息。");
             }
+        }
+
+        private static void WaitCharacterInterval(int intervalMs, ref int sentCharacters)
+        {
+            if (intervalMs > 0 && sentCharacters > 0)
+            {
+                WaitCancellable(intervalMs);
+            }
+
+            sentCharacters++;
         }
 
         private static void WaitCancellable(int milliseconds)
