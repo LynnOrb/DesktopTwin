@@ -125,26 +125,27 @@ public sealed class WatchModeConnectionReuseTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void 已连接但输入窗口未确认时必须失败关闭(bool enabled)
+    public void 已连接但输入窗口未确认时仍保存设置并继续(bool enabled)
     {
         var connection = new FakeWatchModeConnection(
             RdpInputWindowApplyResult.WindowMissing,
             isConnected: true);
         var settings = new SessionSettings { WatchMode = !enabled };
         var saveCount = 0;
+        var refreshed = false;
 
-        var exception = Assert.Throws<InvalidOperationException>(() =>
-            ChildSessionService.ApplyWatchModeTransition(
-                enabled,
-                connection,
-                settings,
-                () => saveCount++,
-                _ => { }));
+        var confirmed = ChildSessionService.ApplyWatchModeTransition(
+            enabled,
+            connection,
+            settings,
+            () => saveCount++,
+            _ => refreshed = true);
 
-        Assert.Equal(Locale.Get("Mcp.WatchMode.Failed"), exception.Message);
+        Assert.False(confirmed);
         Assert.Equal(new[] { enabled }, connection.InputBlockedCalls);
-        Assert.Equal(!enabled, settings.WatchMode);
-        Assert.Equal(0, saveCount);
+        Assert.Equal(enabled, settings.WatchMode);
+        Assert.Equal(1, saveCount);
+        Assert.True(refreshed);
     }
 
     [Theory]
@@ -169,7 +170,7 @@ public sealed class WatchModeConnectionReuseTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void Failed必须失败关闭且不得保存(bool enabled)
+    public void Failed时仍保存设置并继续运行(bool enabled)
     {
         var connection = new FakeWatchModeConnection(
             RdpInputWindowApplyResult.Failed,
@@ -178,19 +179,18 @@ public sealed class WatchModeConnectionReuseTests
         var saveCount = 0;
         var refreshed = false;
 
-        var exception = Assert.Throws<InvalidOperationException>(() =>
-            ChildSessionService.ApplyWatchModeTransition(
-                enabled,
-                connection,
-                settings,
-                () => saveCount++,
-                _ => refreshed = true));
+        var confirmed = ChildSessionService.ApplyWatchModeTransition(
+            enabled,
+            connection,
+            settings,
+            () => saveCount++,
+            _ => refreshed = true);
 
-        Assert.Equal(Locale.Get("Mcp.WatchMode.Failed"), exception.Message);
+        Assert.False(confirmed);
         Assert.Equal(new[] { enabled }, connection.InputBlockedCalls);
-        Assert.Equal(!enabled, settings.WatchMode);
-        Assert.Equal(0, saveCount);
-        Assert.False(refreshed);
+        Assert.Equal(enabled, settings.WatchMode);
+        Assert.Equal(1, saveCount);
+        Assert.True(refreshed);
     }
 
     [Theory]

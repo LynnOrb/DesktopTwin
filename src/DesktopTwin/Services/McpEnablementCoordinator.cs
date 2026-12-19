@@ -59,10 +59,11 @@ internal sealed class McpEnablementCoordinator
     /// 请求启用 MCP。返回 true 表示已成功启用；false 表示已按安全顺序回滚。
     /// </summary>
     /// <remarks>
-    /// 顺序约束：先持久化 true 并把 UI 设为 true，再启动 MCP；启动或分身代理同步
-    /// 返回 false/抛异常都视为失败。失败时必须停止 MCP、把 UI 和持久化值改回
-    /// false、最多两次尝试重新同步分身代理；回滚中的每一步互相隔离并最多尝试两次，
-    /// 任何一步抛异常都不能跳过后面的关闭、持久化、状态刷新、同步和唯一通知。
+    /// 顺序约束：先持久化 true 并把 UI 设为 true，再启动 MCP。监听器启动失败时回滚，
+    /// 保证开关不会停在“已启用但没有监听器”的状态。分身代理同步属于尽力而为：
+    /// 同步失败/抛异常只记录告警，不回退、不关闭 MCP；状态与工具调用会自行报告代理未就绪。
+    /// 回滚中的每一步互相隔离并最多尝试两次，任何一步抛异常都不能跳过后面的关闭、持久化、
+    /// 状态刷新、同步和唯一通知。
     /// </remarks>
     internal bool Enable(string failureTitle, string syncFailureMessage)
     {
@@ -108,18 +109,12 @@ internal sealed class McpEnablementCoordinator
             return false;
         }
 
+        // 分身代理安装/同步失败只影响依赖代理的工具，不阻止 MCP 服务本身开启。
         if (!TrySyncSessionAgent(out failure, out failureException))
         {
-            // 回滚成功会掩盖首次安装失败；把原始异常一并展示，便于排查。
-            var message = failureException is null
-                ? syncFailureMessage
-                : syncFailureMessage + " " + failureException.GetBaseException().Message;
-            RollbackAfterFailure(
-                failureTitle,
-                message,
-                notifyUser: true,
+            ReportRollbackWarning(
+                syncFailureMessage + " " + failure,
                 failureException);
-            return false;
         }
 
         return true;

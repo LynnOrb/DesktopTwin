@@ -1499,10 +1499,8 @@ public partial class MainWindowViewModel : ObservableObject
         var agentReady = ApplyUuHotkey(notifySuccess: false, syncSessionAgent: false);
         if (mcpApplied && McpEnabled && !agentReady)
         {
-            RollbackMcpEnablement(
-                Locale.Get("Notify.McpFailed.Title"),
-                "MCP 已启动，但分身控制通道安装失败。",
-                notifyUser: true);
+            // 分身端同步/热键属于尽力而为，失败只记录，不关闭已启动的 MCP 服务。
+            AppLog.Warn("MCP 已启动，但分身端初始化未完成；继续监听。");
         }
 
         // 应用启动时如果分身会话已经存在，启动预检不会再次执行；此时必须补一次

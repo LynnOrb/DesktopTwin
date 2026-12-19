@@ -2977,7 +2977,7 @@ public sealed class McpProtocolHandlerTests
             Assert.False(start!["result"]!["isError"]!.GetValue<bool>());
 
             var act = await handler.HandleAsync(JsonNode.Parse("""
-                {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_act","arguments":{"windowId":10,"steps":[{"action":"type","text":"hello"},{"action":"move","x":120,"y":240,"durationMs":100}]}}}
+                {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"desktop_act","arguments":{"windowId":10,"steps":[{"action":"type","text":"hello","intervalMs":150},{"action":"move","x":120,"y":240,"durationMs":100}]}}}
                 """), CancellationToken.None);
             Assert.False(act!["result"]!["isError"]!.GetValue<bool>());
 
@@ -2992,6 +2992,7 @@ public sealed class McpProtocolHandlerTests
             Assert.Equal("act", step.Type);
             Assert.Equal("type", step.Arguments["action"]!.GetValue<string>());
             Assert.Equal("hello", step.Arguments["text"]!.GetValue<string>());
+            Assert.Equal(150, step.Arguments["intervalMs"]!.GetValue<int>());
             Assert.Equal("Notepad", step.Window!.ClassName);
             var moveStep = procedure.Steps[1];
             Assert.Equal("move", moveStep.Arguments["action"]!.GetValue<string>());

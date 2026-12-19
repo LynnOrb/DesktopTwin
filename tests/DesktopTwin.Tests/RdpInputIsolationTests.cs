@@ -339,39 +339,37 @@ public sealed class RdpInputIsolationTests
         var clipboardRead = false;
         var connected = false;
 
-        // 键盘钩子未确认不再阻止连接，后续隔离检查仍必须执行。
-        var exception = Assert.Throws<COMException>(() =>
-            RdpActiveXHost.RunIsolationPreflightBeforeConnect(
-                expectedKeyboardHookMode: 0,
-                readKeyboardHookMode: () => 1,
-                requireClipboardIsolation: true,
-                readClipboardRedirect: () =>
-                {
-                    clipboardRead = true;
-                    return null;
-                },
-                connect: () => connected = true));
+        // 隔离校验属于尽力而为：键盘钩子未确认也继续检查剪贴板并连接。
+        var confirmed = RdpActiveXHost.RunIsolationPreflightBeforeConnect(
+            expectedKeyboardHookMode: 0,
+            readKeyboardHookMode: () => 1,
+            requireClipboardIsolation: true,
+            readClipboardRedirect: () =>
+            {
+                clipboardRead = true;
+                return null;
+            },
+            connect: () => connected = true);
 
-        Assert.Contains("剪贴板", exception.Message);
+        Assert.False(confirmed);
         Assert.True(clipboardRead);
-        Assert.False(connected);
+        Assert.True(connected);
     }
 
     [Fact]
-    public void 连接前剪贴板隔离未确认时不得调用连接()
+    public void 连接前剪贴板隔离未确认时只记录日志并继续连接()
     {
         var connected = false;
 
-        var exception = Assert.Throws<COMException>(() =>
-            RdpActiveXHost.RunIsolationPreflightBeforeConnect(
-                expectedKeyboardHookMode: 0,
-                readKeyboardHookMode: () => 0,
-                requireClipboardIsolation: true,
-                readClipboardRedirect: () => null,
-                connect: () => connected = true));
+        var confirmed = RdpActiveXHost.RunIsolationPreflightBeforeConnect(
+            expectedKeyboardHookMode: 0,
+            readKeyboardHookMode: () => 0,
+            requireClipboardIsolation: true,
+            readClipboardRedirect: () => null,
+            connect: () => connected = true);
 
-        Assert.Contains("剪贴板", exception.Message);
-        Assert.False(connected);
+        Assert.False(confirmed);
+        Assert.True(connected);
     }
 
     [Fact]
@@ -380,7 +378,7 @@ public sealed class RdpInputIsolationTests
         var clipboardRead = false;
         var connected = 0;
 
-        RdpActiveXHost.RunIsolationPreflightBeforeConnect(
+        var confirmed = RdpActiveXHost.RunIsolationPreflightBeforeConnect(
             expectedKeyboardHookMode: 0,
             readKeyboardHookMode: () => (short)0,
             requireClipboardIsolation: false,
@@ -391,64 +389,62 @@ public sealed class RdpInputIsolationTests
             },
             connect: () => connected++);
 
+        Assert.True(confirmed);
         Assert.False(clipboardRead);
         Assert.Equal(1, connected);
     }
 
     [Fact]
-    public void 连接前两项隔离都通过后才允许调用连接()
+    public void 连接前两项隔离都确认后返回已确认并允许调用连接()
     {
         var connected = 0;
 
-        RdpActiveXHost.RunIsolationPreflightBeforeConnect(
+        var confirmed = RdpActiveXHost.RunIsolationPreflightBeforeConnect(
             expectedKeyboardHookMode: 0,
             readKeyboardHookMode: () => (short)0,
             requireClipboardIsolation: true,
             readClipboardRedirect: () => false,
             connect: () => connected++);
 
+        Assert.True(confirmed);
         Assert.Equal(1, connected);
     }
 
     [Fact]
-    public void 连接前外壳门卫程序不匹配时不得读取工作目录或调用连接()
+    public void 连接前外壳门卫程序不匹配时只记录日志并调用连接()
     {
         var workDirectoryRead = false;
         var connected = false;
 
-        var exception = Assert.Throws<COMException>(() =>
-            RdpActiveXHost.RunShellGatePreflightBeforeConnect(
-                @"C:\ProgramData\DesktopTwin\Agent\DesktopTwin.ShellGate.exe",
-                @"C:\ProgramData\DesktopTwin\Agent",
-                readStartProgram: () => @"C:\Windows\explorer.exe",
-                readWorkingDirectory: () =>
-                {
-                    workDirectoryRead = true;
-                    return @"C:\ProgramData\DesktopTwin\Agent";
-                },
-                connect: () => connected = true));
+        RdpActiveXHost.RunShellGatePreflightBeforeConnect(
+            @"C:\ProgramData\DesktopTwin\Agent\DesktopTwin.ShellGate.exe",
+            @"C:\ProgramData\DesktopTwin\Agent",
+            readStartProgram: () => @"C:\Windows\explorer.exe",
+            readWorkingDirectory: () =>
+            {
+                workDirectoryRead = true;
+                return @"C:\ProgramData\DesktopTwin\Agent";
+            },
+            connect: () => connected = true);
 
-        Assert.Contains("StartProgram", exception.Message);
         Assert.False(workDirectoryRead);
-        Assert.False(connected);
+        Assert.True(connected);
     }
 
     [Fact]
-    public void 连接前外壳门卫工作目录不匹配时不得调用连接()
+    public void 连接前外壳门卫工作目录不匹配时只记录日志并调用连接()
     {
         var connected = false;
 
-        var exception = Assert.Throws<COMException>(() =>
-            RdpActiveXHost.RunShellGatePreflightBeforeConnect(
-                @"C:\ProgramData\DesktopTwin\Agent\DesktopTwin.ShellGate.exe",
-                @"C:\ProgramData\DesktopTwin\Agent",
-                readStartProgram: () =>
-                    @"""C:\ProgramData\DesktopTwin\Agent\DesktopTwin.ShellGate.exe""",
-                readWorkingDirectory: () => @"C:\Windows",
-                connect: () => connected = true));
+        RdpActiveXHost.RunShellGatePreflightBeforeConnect(
+            @"C:\ProgramData\DesktopTwin\Agent\DesktopTwin.ShellGate.exe",
+            @"C:\ProgramData\DesktopTwin\Agent",
+            readStartProgram: () =>
+                @"""C:\ProgramData\DesktopTwin\Agent\DesktopTwin.ShellGate.exe""",
+            readWorkingDirectory: () => @"C:\Windows",
+            connect: () => connected = true);
 
-        Assert.Contains("WorkDir", exception.Message);
-        Assert.False(connected);
+        Assert.True(connected);
     }
 
     [Fact]
@@ -468,57 +464,51 @@ public sealed class RdpInputIsolationTests
     }
 
     [Fact]
-    public void 连接前外壳门卫禁止接受带命令行参数的读回()
+    public void 连接前外壳门卫禁止接受带命令行参数的读回时只记录日志并连接()
     {
         var connected = false;
 
-        var exception = Assert.Throws<COMException>(() =>
-            RdpActiveXHost.RunShellGatePreflightBeforeConnect(
-                @"C:\ProgramData\DesktopTwin\Agent\DesktopTwin.ShellGate.exe",
-                @"C:\ProgramData\DesktopTwin\Agent",
-                readStartProgram: () =>
-                    @"""C:\ProgramData\DesktopTwin\Agent\DesktopTwin.ShellGate.exe"" --shell-gate",
-                readWorkingDirectory: () => @"C:\ProgramData\DesktopTwin\Agent",
-                connect: () => connected = true));
+        RdpActiveXHost.RunShellGatePreflightBeforeConnect(
+            @"C:\ProgramData\DesktopTwin\Agent\DesktopTwin.ShellGate.exe",
+            @"C:\ProgramData\DesktopTwin\Agent",
+            readStartProgram: () =>
+                @"""C:\ProgramData\DesktopTwin\Agent\DesktopTwin.ShellGate.exe"" --shell-gate",
+            readWorkingDirectory: () => @"C:\ProgramData\DesktopTwin\Agent",
+            connect: () => connected = true);
 
-        Assert.Contains("StartProgram", exception.Message);
-        Assert.False(connected);
+        Assert.True(connected);
     }
 
     [Fact]
-    public void 启动项模式连接前残留启动程序时不得读取工作目录或调用连接()
+    public void 启动项模式连接前残留启动程序时只记录日志并调用连接()
     {
         var workDirectoryRead = false;
         var connected = false;
 
-        var exception = Assert.Throws<COMException>(() =>
-            RdpActiveXHost.RunExplorerShellPreflightBeforeConnect(
-                readStartProgram: () => @"C:\Windows\explorer.exe",
-                readWorkingDirectory: () =>
-                {
-                    workDirectoryRead = true;
-                    return null;
-                },
-                connect: () => connected = true));
+        RdpActiveXHost.RunExplorerShellPreflightBeforeConnect(
+            readStartProgram: () => @"C:\Windows\explorer.exe",
+            readWorkingDirectory: () =>
+            {
+                workDirectoryRead = true;
+                return null;
+            },
+            connect: () => connected = true);
 
-        Assert.Contains("StartProgram", exception.Message);
         Assert.False(workDirectoryRead);
-        Assert.False(connected);
+        Assert.True(connected);
     }
 
     [Fact]
-    public void 启动项模式连接前残留工作目录时不得调用连接()
+    public void 启动项模式连接前残留工作目录时只记录日志并调用连接()
     {
         var connected = false;
 
-        var exception = Assert.Throws<COMException>(() =>
-            RdpActiveXHost.RunExplorerShellPreflightBeforeConnect(
-                readStartProgram: () => null,
-                readWorkingDirectory: () => @"C:\ProgramData\DesktopTwin\Agent",
-                connect: () => connected = true));
+        RdpActiveXHost.RunExplorerShellPreflightBeforeConnect(
+            readStartProgram: () => null,
+            readWorkingDirectory: () => @"C:\ProgramData\DesktopTwin\Agent",
+            connect: () => connected = true);
 
-        Assert.Contains("WorkDir", exception.Message);
-        Assert.False(connected);
+        Assert.True(connected);
     }
 
     [Fact]
