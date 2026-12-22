@@ -278,7 +278,7 @@ internal static class Strings
         Pair("Diag.Status.Fixing", "正在修复…"),
         Pair("Diag.Status.PasswordSetup", "请在弹出的窗口里输入密码，验证通过后自动登录就会生效。"),
         Pair("Diag.Status.FeedbackOpened", "已打开反馈页面，环境信息已复制到剪贴板——粘到「环境信息」一栏即可。"),
-        Pair("Diag.Status.FeedbackOpenedNoCopy", "已打开反馈页面。剪贴板被占用，环境信息没复制成功，请先用「更多 → 复制环境信息」。"),
+        Pair("Diag.Status.FeedbackOpenedNoCopy", "已打开反馈页面。剪贴板被占用，环境信息没复制成功，请先用「设置 → 诊断 → 复制环境信息」。"),
         Pair("Diag.Status.FeedbackFailed", "打不开浏览器。请手动访问 {0} 并附上环境信息。"),
         Pair("Diag.Status.FixFailed", "修复失败：{0}"),
         Pair("Diag.Status.RebootRequested", "已请求重启，5 秒后关机。"),
