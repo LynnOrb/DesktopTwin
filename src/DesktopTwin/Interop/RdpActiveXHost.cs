@@ -1816,10 +1816,9 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         {
             var stroke = strokes[index];
             keyUpStates[index] = stroke.IsKeyUp ? VariantTrue : VariantFalse;
-            keyData[index] = CreateRdpKeyData(
+            keyData[index] = CreateRdpScanCode(
                 stroke.Key.ScanCode,
-                stroke.Key.IsExtended,
-                stroke.IsKeyUp);
+                stroke.Key.IsExtended);
         }
 
         SendScanCodeEvents(strokes.Length, keyUpStates, keyData);
@@ -1852,22 +1851,14 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
         }
     }
 
-    internal static int CreateRdpKeyData(int scanCode, bool extended, bool isKeyUp)
+    internal static int CreateRdpScanCode(int scanCode, bool extended)
     {
-        // SendKeys 的 keyData 按 WM_KEYDOWN 的 lParam 解释：重复次数 1
-        // 在低 16 位，扫描码在 16-23 位，扩展键标志在 24 位；
-        // 抬起事件还必须设置 previous-state（30）和 transition（31）位。
-        const int repeatCount = 1;
-        const int extendedKeyFlag = 0x01000000;
-        var data = repeatCount
-                   | ((scanCode & 0xFF) << 16)
-                   | (extended ? extendedKeyFlag : 0);
-        if (isKeyUp)
-        {
-            data |= unchecked((int)0xC0000000);
-        }
-
-        return data;
+        // RDP ActiveX 的 SendKeys 需要扫描码格式，扩展键标志在 0x0100；
+        // 按键抬起/按下由 keyUpStates 单独表达，不能改写 keyData。
+        // 改成 WM_KEYDOWN lParam 位布局（扫描码移到 16-23 位）后，Win+Tab 等
+        // 系统快捷键在控制模式下会被远端忽略。
+        const int extendedScanCodeFlag = 0x0100;
+        return (scanCode & 0xFF) | (extended ? extendedScanCodeFlag : 0);
     }
 
     private void OnLoginComplete()
