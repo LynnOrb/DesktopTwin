@@ -4393,17 +4393,13 @@ public sealed class McpProtocolHandlerTests
 public sealed class RdpKeyDataTests
 {
     [Fact]
-    public void RDP按键数据按WM键消息布局()
+    public void RDP快捷键使用扫描码编码()
     {
-        Assert.Equal(
-            0x001E0001,
-            RdpActiveXHost.CreateRdpKeyData(0x1E, extended: false, isKeyUp: false));
-        Assert.Equal(
-            unchecked((int)0xC01E0001),
-            RdpActiveXHost.CreateRdpKeyData(0x1E, extended: false, isKeyUp: true));
-        Assert.Equal(
-            0x014B0001,
-            RdpActiveXHost.CreateRdpKeyData(0x4B, extended: true, isKeyUp: false));
+        Assert.Equal(0x1E, RdpActiveXHost.CreateRdpScanCode(0x1E, extended: false));
+        Assert.Equal(0x4B, RdpActiveXHost.CreateRdpScanCode(0x4B, extended: false));
+        Assert.Equal(0x014B, RdpActiveXHost.CreateRdpScanCode(0x4B, extended: true));
+        Assert.Equal(0x015B, RdpActiveXHost.CreateRdpScanCode(0x5B, extended: true));
+        Assert.Equal(0x0F, RdpActiveXHost.CreateRdpScanCode(0x0F, extended: false));
     }
 }
 
