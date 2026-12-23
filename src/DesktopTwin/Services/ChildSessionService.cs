@@ -1201,6 +1201,7 @@ public sealed class ChildSessionService : IDisposable
         _settingsReconnectGeneration++;
         _intentionalDisconnectGeneration = _settingsReconnectGeneration;
         _rdpSettingsReconnectRetryInProgress = false;
+        RdpWgcCapture.ResetAll();
         window?.RdpHost.CancelPendingReconnect();
 
         // 在途的自动重连已经作废，这次连接不会再继续：凭据框监听也一并停掉，
@@ -1265,6 +1266,7 @@ public sealed class ChildSessionService : IDisposable
         _inFlightFixedSizeTarget = null;
         _suppressCredentialDialogFill = false;
         _autoLogin?.StopWatching();
+        RdpWgcCapture.ResetAll();
 
         var attemptCompletion = _connectionAttemptCompletionSource;
         _connectionAttemptCompletionSource = null;
@@ -2497,6 +2499,14 @@ public sealed class ChildSessionService : IDisposable
         await _rdpScreenshotGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            // 请求可能在等待截图闸门时，用户关闭了 RDP 截图或切换到纯文本模式。
+            // 获准入口时仍需在临界区内复查，避免旧请求继续创建 WGC 捕获。
+            if (!_settings.Current.Mcp.ShouldWarmUpRdpCapture)
+            {
+                RdpWgcCapture.ResetAll();
+                return ScreenshotFailure("RDP 截图已禁用，或当前为纯文本模式。");
+            }
+
             if (!_dispatcher.CheckAccess())
             {
                 return await _dispatcher
@@ -2525,6 +2535,13 @@ public sealed class ChildSessionService : IDisposable
         }
         finally
         {
+            // 截图执行期间设置也可能被撤销；结束时再清理一次，确保不会留下
+            // 在临界区内新登记的常驻 WGC 会话。
+            if (!_settings.Current.Mcp.ShouldWarmUpRdpCapture)
+            {
+                RdpWgcCapture.ResetAll();
+            }
+
             _rdpScreenshotGate.Release();
         }
     }
