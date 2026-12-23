@@ -2534,6 +2534,49 @@ public sealed class ChildSessionService : IDisposable
     /// </summary>
     internal void ResetWgcCapture() => RdpWgcCapture.ResetAll();
 
+    /// <summary>
+    /// 根据当前 MCP 设置同步 WGC 常驻捕获会话：
+    /// 需要 RDP 截图时预热，不需要时立即释放，避免残留捕获黄框。
+    /// </summary>
+    internal void RefreshMcpCaptureWarmup()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (!_dispatcher.CheckAccess())
+        {
+            _ = _dispatcher.BeginInvoke(new Action(RefreshMcpCaptureWarmup));
+            return;
+        }
+
+        if (!_settings.Current.Mcp.ShouldWarmUpRdpCapture)
+        {
+            RdpWgcCapture.ResetAll();
+            return;
+        }
+
+        if (_desktopWindow is not { } captureWindow
+            || captureWindow.RdpHost.ConnectedState != 1
+            || !captureWindow.RdpHost.LoginComplete)
+        {
+            return;
+        }
+
+        var captureHandle = new WindowInteropHelper(captureWindow).Handle;
+        if (captureHandle == IntPtr.Zero)
+        {
+            return;
+        }
+
+        RdpWgcCapture.WarmUp(captureHandle);
+        if (TryGetRdpControlCrop(captureWindow.RdpHost, captureHandle, out var crop))
+        {
+            RdpWgcCapture.SetControlCrop(captureHandle, crop);
+        }
+    }
+
     private async Task<RdpScreenshotOutcome> CaptureRdpScreenshotCoreAsync(
         int? left,
         int? top,
@@ -4590,20 +4633,9 @@ public sealed class ChildSessionService : IDisposable
         attemptCompletion?.TrySetResult(true);
         Volatile.Write(ref _sessionEstablished, 1);
 
-        // WGC 只服务于 MCP 截图。MCP 关闭时不要预热，避免无谓地启动常驻捕获。
-        // 启用后第一次截图会按需建立会话，不需要在这里提前付出成本。
-        if (_settings.Current.Mcp.Enabled && _desktopWindow is { } captureWindow)
-        {
-            var captureHandle = new WindowInteropHelper(captureWindow).Handle;
-            if (captureHandle != IntPtr.Zero)
-            {
-                RdpWgcCapture.WarmUp(captureHandle);
-                if (TryGetRdpControlCrop(captureWindow.RdpHost, captureHandle, out var crop))
-                {
-                    RdpWgcCapture.SetControlCrop(captureHandle, crop);
-                }
-            }
-        }
+        // 仅当 MCP 真正需要 RDP 截图时才预热 WGC；纯文本模式或关闭允许截图时
+        // 不应保留常驻捕获会话，否则窗口会一直显示 Windows.Graphics.Capture 黄框。
+        RefreshMcpCaptureWarmup();
 
         var completedSettingChanges = _pendingRdpSettingChanges;
         var settingsReconnectDeferred = rdpHost.NeedsDeferredReconnect;
