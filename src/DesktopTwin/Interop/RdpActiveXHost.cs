@@ -2027,6 +2027,8 @@ internal sealed class RdpActiveXHost : AxHost, IRdpInputWindowController
     {
         var failedWhileConnecting = _connectionAttemptInProgress;
         _connectionAttemptInProgress = false;
+        _displayReady = false;
+        _displayRequests.Reset();
 
         if (_disconnectRequested)
         {

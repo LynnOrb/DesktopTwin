@@ -968,6 +968,95 @@ public partial class MainWindow : FluentWindow
         }
     }
 
+    private bool _removeBlackBarsScheduled;
+
+    /// <summary>
+    /// 去除黑边菜单：只调整当前窗口尺寸一次，不建立后续同步。
+    /// </summary>
+    private void OnRemoveBlackBarsMenuClick(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainWindowViewModel viewModel
+            || _isFullscreen
+            || !viewModel.IsRdpConnected
+            || !RdpHost.LoginComplete)
+        {
+            return;
+        }
+
+        if (WindowState != WindowState.Normal)
+        {
+            if (_removeBlackBarsScheduled)
+            {
+                return;
+            }
+
+            _removeBlackBarsScheduled = true;
+            WindowState = WindowState.Normal;
+            _ = Dispatcher.BeginInvoke(
+                new Action(() =>
+                {
+                    _removeBlackBarsScheduled = false;
+                    ApplyRemoveBlackBars(viewModel);
+                }),
+                DispatcherPriority.Loaded);
+            return;
+        }
+
+        ApplyRemoveBlackBars(viewModel);
+    }
+
+    private void ApplyRemoveBlackBars(MainWindowViewModel viewModel)
+    {
+        if (_isFullscreen
+            || WindowState != WindowState.Normal
+            || !viewModel.IsRdpConnected
+            || !RdpHost.LoginComplete
+            || RdpViewport.ActualWidth <= 0
+            || RdpViewport.ActualHeight <= 0
+            || ActualWidth <= 0
+            || ActualHeight <= 0)
+        {
+            return;
+        }
+
+        var desktopSize = RdpHost.ReadReportedDesktopSize()
+                          ?? _childSessionService.RenderedDesktopSize;
+        var result = viewModel.IsAdaptive
+            ? WindowFitCalculator.CalculateAdaptive(
+                RdpViewport.AspectRatio,
+                ActualWidth,
+                ActualHeight,
+                RdpViewport.ActualWidth,
+                RdpViewport.ActualHeight,
+                MinWidth,
+                MinHeight,
+                MaxWidth,
+                MaxHeight)
+            : WindowFitCalculator.CalculateOneToOne(
+                desktopSize,
+                VisualTreeHelper.GetDpi(this),
+                ActualWidth,
+                ActualHeight,
+                RdpViewport.ActualWidth,
+                RdpViewport.ActualHeight,
+                MinWidth,
+                MinHeight,
+                MaxWidth,
+                MaxHeight);
+
+        if (!result.Changed)
+        {
+            return;
+        }
+
+        AppLog.Info(
+            $"去除黑边：模式={(viewModel.IsAdaptive ? "自适应" : "1:1")}，"
+            + $"窗口 {ActualWidth:0.#}×{ActualHeight:0.#} -> "
+            + $"{result.Width:0.#}×{result.Height:0.#}，变化轴={result.ChangedAxis}。");
+        Width = result.Width;
+        Height = result.Height;
+    }
+
     /// <summary>
     /// 「诊断与修复」菜单项被点击。
     ///

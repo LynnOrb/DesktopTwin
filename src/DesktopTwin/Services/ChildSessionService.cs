@@ -1222,6 +1222,88 @@ public sealed class ChildSessionService : IDisposable
     }
 
     /// <summary>
+    /// 手动断开当前 RDP 连接，并停止所有排队中/在途的自动重连与重试。
+    /// 只断开桌面连接，保留分身会话和其中运行的程序。
+    /// </summary>
+    public bool DisconnectAndStopReconnects(CancellationToken cancellationToken = default)
+    {
+        if (!_dispatcher.CheckAccess())
+        {
+            return _dispatcher.Invoke(
+                () =>
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return DisconnectAndStopReconnectsCore();
+                },
+                DispatcherPriority.Send,
+                cancellationToken);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return DisconnectAndStopReconnectsCore();
+    }
+
+    private bool DisconnectAndStopReconnectsCore()
+    {
+        ThrowIfDisposed();
+        var window = _desktopWindow;
+        var connectedState = window?.RdpHost.ConnectedState ?? 0;
+
+        // 先作废所有可能再次拉起连接的状态：初始连接重试、设置重连重试、
+        // 控件延迟重连、后台重建控件以及自动分辨率的恢复重连。
+        _autoLaunchPending = false;
+        _initialConnectionRetriesRemaining = 0;
+        _connectionRetryInProgress = false;
+        _pendingRdpSettingChanges = RdpSettingChange.None;
+        _rdpSettingsReconnectRetriesRemaining = 0;
+        _rdpSettingsReconnectRetryInProgress = false;
+        _settingsReconnectGeneration++;
+        _intentionalDisconnectGeneration = _settingsReconnectGeneration;
+        _connectionAttemptGeneration++;
+        _fixedDesktopSizeGeneration++;
+        _resolutionConfirmationPendingFor = null;
+        _inFlightFixedSizeTarget = null;
+        _suppressCredentialDialogFill = false;
+        _autoLogin?.StopWatching();
+
+        var attemptCompletion = _connectionAttemptCompletionSource;
+        _connectionAttemptCompletionSource = null;
+        attemptCompletion?.TrySetResult(false);
+        _operations.CancelPending();
+
+        if (window is not null)
+        {
+            window.ResetDisplayConfirmation();
+            window.RdpHost.CancelPendingReconnect();
+        }
+
+        if (connectedState == 0)
+        {
+            RefreshState(Locale.Get("Svc.Status.Disconnected"));
+            AppLog.Info("已停止在途的自动重连（当前没有 RDP 连接）。");
+            return true;
+        }
+
+        try
+        {
+            var disconnected = window!.RdpHost.Disconnect();
+            RefreshState(disconnected
+                ? Locale.Get("Svc.Status.Disconnected")
+                : Locale.Get("Svc.Status.DisconnectFailed"));
+            AppLog.Info(disconnected
+                ? "已手动断开 RDP 连接并停止在途重连。"
+                : "手动断开 RDP 连接时控件返回未断开。");
+            return disconnected;
+        }
+        catch (Exception exception) when (IsExpectedChildSessionException(exception))
+        {
+            AppLog.Warn("手动断开 RDP 连接失败。", exception);
+            RefreshState(Locale.Get("Svc.Status.DisconnectFailed"));
+            throw;
+        }
+    }
+
+    /// <summary>
     /// 确保分身桌面处于已连接状态。会话不存在时走完整启动流程。
     /// </summary>
     /// <param name="cancellationToken">取消标记。</param>

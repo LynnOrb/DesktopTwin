@@ -2839,6 +2839,17 @@ public partial class MainWindowViewModel : ObservableObject
         Execute(_childSessionService.ShowChildSessionTaskView);
     }
 
+    /// <summary>
+    /// 直接断开当前 RDP 连接并停止在途自动重连；不注销分身会话。
+    /// </summary>
+    [RelayCommand]
+    private void DisconnectConnection()
+    {
+        IsSystemShortcutsReconnectPending = false;
+        IsAudioReconnectPending = false;
+        Execute(() => _childSessionService.DisconnectAndStopReconnects());
+    }
+
     [RelayCommand]
     private void ToggleStartupApps()
     {

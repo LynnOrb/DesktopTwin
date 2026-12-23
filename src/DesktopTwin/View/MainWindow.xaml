@@ -281,6 +281,14 @@
                                                  IsCheckable="True"
                                                  IsChecked="{Binding IsLocalGraphicsAccelerationEnabled, Mode=OneWay}"
                                                  ToolTip="{loc:Loc Menu.LocalGraphicsAcceleration.ToolTip}" />
+                                    <Separator />
+                                    <ui:MenuItem Header="{loc:Loc Menu.RemoveBlackBars}"
+                                                 Click="OnRemoveBlackBarsMenuClick"
+                                                 IsEnabled="{Binding IsLoginComplete}"
+                                                 ToolTip="{loc:Loc Menu.RemoveBlackBars.ToolTip}" />
+                                    <ui:MenuItem Command="{Binding DisconnectConnectionCommand}"
+                                                 Header="{loc:Loc Menu.DisconnectConnection}"
+                                                 ToolTip="{loc:Loc Menu.DisconnectConnection.ToolTip}" />
                                 </ui:MenuItem>
                                 <ui:MenuItem Header="{loc:Loc Menu.Shortcuts}">
                                     <ui:MenuItem Command="{Binding ToggleRelativeMouseModeCommand}"
