@@ -366,6 +366,14 @@ public sealed class McpSettings
     /// </summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public bool ShouldIsolateClipboard => Enabled && DisableClipboardSync;
+
+    /// <summary>
+    /// 是否需要为 MCP 预热 Windows.Graphics.Capture（RDP 截图）常驻会话。
+    /// 只有 MCP 启用、允许 RDP 截图且不是纯文本模式时才需要；其余情况会显示 WGC 捕获黄框。
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool ShouldWarmUpRdpCapture =>
+        Enabled && AllowRdpScreenshot && !TextOnly;
 }
 
 /// <summary>

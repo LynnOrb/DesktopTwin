@@ -1201,6 +1201,7 @@ public sealed class ChildSessionService : IDisposable
         _settingsReconnectGeneration++;
         _intentionalDisconnectGeneration = _settingsReconnectGeneration;
         _rdpSettingsReconnectRetryInProgress = false;
+        RdpWgcCapture.ResetAll();
         window?.RdpHost.CancelPendingReconnect();
 
         // 在途的自动重连已经作废，这次连接不会再继续：凭据框监听也一并停掉，
@@ -1219,6 +1220,89 @@ public sealed class ChildSessionService : IDisposable
             ? Locale.Get("Svc.Status.Disconnected")
             : Locale.Get("Svc.Status.DisconnectFailed"));
         return disconnected;
+    }
+
+    /// <summary>
+    /// 手动断开当前 RDP 连接，并停止所有排队中/在途的自动重连与重试。
+    /// 只断开桌面连接，保留分身会话和其中运行的程序。
+    /// </summary>
+    public bool DisconnectAndStopReconnects(CancellationToken cancellationToken = default)
+    {
+        if (!_dispatcher.CheckAccess())
+        {
+            return _dispatcher.Invoke(
+                () =>
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return DisconnectAndStopReconnectsCore();
+                },
+                DispatcherPriority.Send,
+                cancellationToken);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return DisconnectAndStopReconnectsCore();
+    }
+
+    private bool DisconnectAndStopReconnectsCore()
+    {
+        ThrowIfDisposed();
+        var window = _desktopWindow;
+        var connectedState = window?.RdpHost.ConnectedState ?? 0;
+
+        // 先作废所有可能再次拉起连接的状态：初始连接重试、设置重连重试、
+        // 控件延迟重连、后台重建控件以及自动分辨率的恢复重连。
+        _autoLaunchPending = false;
+        _initialConnectionRetriesRemaining = 0;
+        _connectionRetryInProgress = false;
+        _pendingRdpSettingChanges = RdpSettingChange.None;
+        _rdpSettingsReconnectRetriesRemaining = 0;
+        _rdpSettingsReconnectRetryInProgress = false;
+        _settingsReconnectGeneration++;
+        _intentionalDisconnectGeneration = _settingsReconnectGeneration;
+        _connectionAttemptGeneration++;
+        _fixedDesktopSizeGeneration++;
+        _resolutionConfirmationPendingFor = null;
+        _inFlightFixedSizeTarget = null;
+        _suppressCredentialDialogFill = false;
+        _autoLogin?.StopWatching();
+        RdpWgcCapture.ResetAll();
+
+        var attemptCompletion = _connectionAttemptCompletionSource;
+        _connectionAttemptCompletionSource = null;
+        attemptCompletion?.TrySetResult(false);
+        _operations.CancelPending();
+
+        if (window is not null)
+        {
+            window.ResetDisplayConfirmation();
+            window.RdpHost.CancelPendingReconnect();
+        }
+
+        if (connectedState == 0)
+        {
+            RefreshState(Locale.Get("Svc.Status.Disconnected"));
+            AppLog.Info("已停止在途的自动重连（当前没有 RDP 连接）。");
+            return true;
+        }
+
+        try
+        {
+            var disconnected = window!.RdpHost.Disconnect();
+            RefreshState(disconnected
+                ? Locale.Get("Svc.Status.Disconnected")
+                : Locale.Get("Svc.Status.DisconnectFailed"));
+            AppLog.Info(disconnected
+                ? "已手动断开 RDP 连接并停止在途重连。"
+                : "手动断开 RDP 连接时控件返回未断开。");
+            return disconnected;
+        }
+        catch (Exception exception) when (IsExpectedChildSessionException(exception))
+        {
+            AppLog.Warn("手动断开 RDP 连接失败。", exception);
+            RefreshState(Locale.Get("Svc.Status.DisconnectFailed"));
+            throw;
+        }
     }
 
     /// <summary>
@@ -2415,6 +2499,14 @@ public sealed class ChildSessionService : IDisposable
         await _rdpScreenshotGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            // 请求可能在等待截图闸门时，用户关闭了 RDP 截图或切换到纯文本模式。
+            // 获准入口时仍需在临界区内复查，避免旧请求继续创建 WGC 捕获。
+            if (!_settings.Current.Mcp.ShouldWarmUpRdpCapture)
+            {
+                RdpWgcCapture.ResetAll();
+                return ScreenshotFailure("RDP 截图已禁用，或当前为纯文本模式。");
+            }
+
             if (!_dispatcher.CheckAccess())
             {
                 return await _dispatcher
@@ -2443,6 +2535,13 @@ public sealed class ChildSessionService : IDisposable
         }
         finally
         {
+            // 截图执行期间设置也可能被撤销；结束时再清理一次，确保不会留下
+            // 在临界区内新登记的常驻 WGC 会话。
+            if (!_settings.Current.Mcp.ShouldWarmUpRdpCapture)
+            {
+                RdpWgcCapture.ResetAll();
+            }
+
             _rdpScreenshotGate.Release();
         }
     }
@@ -2451,6 +2550,49 @@ public sealed class ChildSessionService : IDisposable
     /// 释放 WGC 常驻捕获会话。MCP 关闭时调用；下次启用后首次截图会按需重建。
     /// </summary>
     internal void ResetWgcCapture() => RdpWgcCapture.ResetAll();
+
+    /// <summary>
+    /// 根据当前 MCP 设置同步 WGC 常驻捕获会话：
+    /// 需要 RDP 截图时预热，不需要时立即释放，避免残留捕获黄框。
+    /// </summary>
+    internal void RefreshMcpCaptureWarmup()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (!_dispatcher.CheckAccess())
+        {
+            _ = _dispatcher.BeginInvoke(new Action(RefreshMcpCaptureWarmup));
+            return;
+        }
+
+        if (!_settings.Current.Mcp.ShouldWarmUpRdpCapture)
+        {
+            RdpWgcCapture.ResetAll();
+            return;
+        }
+
+        if (_desktopWindow is not { } captureWindow
+            || captureWindow.RdpHost.ConnectedState != 1
+            || !captureWindow.RdpHost.LoginComplete)
+        {
+            return;
+        }
+
+        var captureHandle = new WindowInteropHelper(captureWindow).Handle;
+        if (captureHandle == IntPtr.Zero)
+        {
+            return;
+        }
+
+        RdpWgcCapture.WarmUp(captureHandle);
+        if (TryGetRdpControlCrop(captureWindow.RdpHost, captureHandle, out var crop))
+        {
+            RdpWgcCapture.SetControlCrop(captureHandle, crop);
+        }
+    }
 
     private async Task<RdpScreenshotOutcome> CaptureRdpScreenshotCoreAsync(
         int? left,
@@ -4508,20 +4650,9 @@ public sealed class ChildSessionService : IDisposable
         attemptCompletion?.TrySetResult(true);
         Volatile.Write(ref _sessionEstablished, 1);
 
-        // WGC 只服务于 MCP 截图。MCP 关闭时不要预热，避免无谓地启动常驻捕获。
-        // 启用后第一次截图会按需建立会话，不需要在这里提前付出成本。
-        if (_settings.Current.Mcp.Enabled && _desktopWindow is { } captureWindow)
-        {
-            var captureHandle = new WindowInteropHelper(captureWindow).Handle;
-            if (captureHandle != IntPtr.Zero)
-            {
-                RdpWgcCapture.WarmUp(captureHandle);
-                if (TryGetRdpControlCrop(captureWindow.RdpHost, captureHandle, out var crop))
-                {
-                    RdpWgcCapture.SetControlCrop(captureHandle, crop);
-                }
-            }
-        }
+        // 仅当 MCP 真正需要 RDP 截图时才预热 WGC；纯文本模式或关闭允许截图时
+        // 不应保留常驻捕获会话，否则窗口会一直显示 Windows.Graphics.Capture 黄框。
+        RefreshMcpCaptureWarmup();
 
         var completedSettingChanges = _pendingRdpSettingChanges;
         var settingsReconnectDeferred = rdpHost.NeedsDeferredReconnect;

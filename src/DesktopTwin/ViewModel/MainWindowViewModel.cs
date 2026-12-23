@@ -1191,6 +1191,7 @@ public partial class MainWindowViewModel : ObservableObject
         AllowRdpScreenshot = !AllowRdpScreenshot;
         _settings.Current.Mcp.AllowRdpScreenshot = AllowRdpScreenshot;
         _settings.SaveSoon();
+        _childSessionService.RefreshMcpCaptureWarmup();
     }
 
     /// <summary>
@@ -1202,6 +1203,7 @@ public partial class MainWindowViewModel : ObservableObject
         McpTextOnly = !McpTextOnly;
         _settings.Current.Mcp.TextOnly = McpTextOnly;
         _settings.SaveSoon();
+        _childSessionService.RefreshMcpCaptureWarmup();
     }
 
     /// <summary>
@@ -2338,6 +2340,7 @@ public partial class MainWindowViewModel : ObservableObject
             }
 
             UpdateMcpStatus();
+            _childSessionService.RefreshMcpCaptureWarmup();
             if (notifyUser && notifySuccess)
             {
                 ShowNotification(
@@ -2837,6 +2840,17 @@ public partial class MainWindowViewModel : ObservableObject
         }
 
         Execute(_childSessionService.ShowChildSessionTaskView);
+    }
+
+    /// <summary>
+    /// 直接断开当前 RDP 连接并停止在途自动重连；不注销分身会话。
+    /// </summary>
+    [RelayCommand]
+    private void DisconnectConnection()
+    {
+        IsSystemShortcutsReconnectPending = false;
+        IsAudioReconnectPending = false;
+        Execute(() => _childSessionService.DisconnectAndStopReconnects());
     }
 
     [RelayCommand]

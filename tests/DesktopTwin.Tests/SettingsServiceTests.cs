@@ -121,6 +121,27 @@ public sealed class SettingsServiceTests : IDisposable
         Assert.Equal(expected, settings.ShouldIsolateClipboard);
     }
 
+    [Theory]
+    [InlineData(false, true, false, false)]
+    [InlineData(true, false, false, false)]
+    [InlineData(true, true, true, false)]
+    [InlineData(true, true, false, true)]
+    public void 仅在启用MCP允许RDP截图且非纯文本时预热Wgc(
+        bool enabled,
+        bool allowRdpScreenshot,
+        bool textOnly,
+        bool expected)
+    {
+        var settings = new McpSettings
+        {
+            Enabled = enabled,
+            AllowRdpScreenshot = allowRdpScreenshot,
+            TextOnly = textOnly
+        };
+
+        Assert.Equal(expected, settings.ShouldWarmUpRdpCapture);
+    }
+
     [Fact]
     public void 损坏的设置文件会备份并允许保存默认设置()
     {
